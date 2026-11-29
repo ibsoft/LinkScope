@@ -31,7 +31,7 @@
             if(admin)actions.append(button);actions.append(link);
         }
         if(action){const link=el('a',action.label);link.href=action.href;actions.append(link);}
-        const close=el('button',alert?'Close without marking read':'Dismiss');close.type='button';close.onclick=()=>dismiss(key);actions.append(close);node.append(actions);
+        const close=el('button','×');close.type='button';close.className='ls-toast-close';close.setAttribute('aria-label',alert?'Close without marking read':'Dismiss');close.title=close.getAttribute('aria-label');close.onclick=()=>dismiss(key);if(actions.childNodes.length)node.append(actions);node.append(close);
         const item={node,alertSequence:alert?.sequence,category:alert?.category,timer:null};toasts.set(key,item);region.prepend(node);
         // Expire every toast after seven seconds without acknowledging the alert.
         item.timer=setTimeout(()=>dismiss(key),7000);
@@ -39,7 +39,7 @@
     function feedback(e){if(onHistory)id('history-status').textContent=e.message;show('feedback','error','Action failed',e.message);}
     async function json(path,body){
         const options={credentials:'same-origin',cache:'no-store'};
-        if(body!==undefined){options.method='POST';options.headers={'Content-Type':'application/json','X-CSRF-Token':csrf};options.body=JSON.stringify(body);}
+        if(body!==undefined){options.method='POST';options.headers={'Content-Type':'application/json','X-CSRF-Token':csrf,'X-Request-Nonce':Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('')};options.body=JSON.stringify(body);}
         const res=await fetch(path,options);if(!res.ok){if(res.status===401)throw Error('Sign in to continue.');const problem=await res.json().catch(()=>({}));throw Error(problem.error||'Request failed (HTTP '+res.status+').');}return res.json();
     }
     function brand(label){

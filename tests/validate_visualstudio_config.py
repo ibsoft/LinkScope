@@ -25,7 +25,7 @@ for name in ('LinkScope.sln','LinkScope-x64.sln'):
         for platform in ('x64','x86','Any CPU'):
             for field in ('ActiveCfg','Build.0'):
                 assert f'{guid}.{cfg}|{platform}.{field} = {cfg}|x64' in [line.strip() for line in lines]
-    assert len([line for line in lines if '.Build.0 = ' in line])==6
+    assert len([line for line in lines if '.Build.0 = ' in line])==12
 assert p.find('m:Target[@Name="LinkScopeBuildStarted"]',ns).get('BeforeTargets')=='PrepareForBuild'
 assert any(e.get('Files')==r'$(MSBuildProjectDirectory)\bin\$(Configuration)\LinkScopeSetup.exe' for e in p.findall('m:Target[@Name="CleanLinkScopeSetup"]/m:Delete',ns))
 for name,mode in [('Build-VisualStudio.cmd','Build'),('Clean-VisualStudio.cmd','Clean'),('Rebuild-VisualStudio.cmd','Rebuild')]:

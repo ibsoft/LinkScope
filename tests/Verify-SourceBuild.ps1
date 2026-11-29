@@ -31,7 +31,7 @@ try {
         # This now detects solution skips even when stale output binaries already existed.
         & $msbuild (Join-Path $root 'LinkScope.sln') /t:Clean "/p:Configuration=$Configuration" /p:Platform=x64 /nologo
         if ($LASTEXITCODE -ne 0) { throw 'Solution Clean failed.' }
-        foreach ($name in @('LinkScope.exe','LinkScopeSetup.exe')) {
+        foreach ($name in @('LinkScope.exe','LinkScopeSetup.exe','LinkScope.RemoteService.exe','LinkScope.SessionAgent.exe')) {
             if (Test-Path -LiteralPath (Join-Path $outputDirectory $name)) { throw "Solution Clean skipped the project: $name still exists." }
         }
         & $msbuild (Join-Path $root 'LinkScope.sln') /t:Rebuild "/p:Configuration=$Configuration" /p:Platform=x64 /nologo

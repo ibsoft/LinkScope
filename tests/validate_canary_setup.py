@@ -31,7 +31,7 @@ assert 'FileSystemRights.ReadAndExecute,inherit' in t
 assert 'if(!fixedCanary)SafePath(p)' in e and 'if(fixedCanary)EndpointResponse.VerifyHandle(file.SafeFileHandle,p)' in e
 assert 'now-lastCanary>=10' in e
 web=(r/'src/Web.cs').read_text()
-assert '$canaries.Checked' not in w and '--prepare-canaries' not in w and 'MyDocuments' not in w and 'RunAs' in w
+assert '$canaries.Checked' not in w and '--prepare-canaries' not in w and 'MyDocuments' not in w and '-Verb RunAs' not in w
 assert 'EnrollSetupCanaries' not in p and 'PreserveExplicitEndpointScope' in p
 assert 'settings.Endpoint.Paths.FirstOrDefault' in web and 'Choose an existing, saved, non-system protected directory' in web
 assert 'next.Endpoint.CanaryPaths=next.Endpoint.CanaryPaths.Concat(files)' in web
@@ -62,7 +62,7 @@ print('Windows compilation, ACLs, Office compatibility in Microsoft Office, Clam
 
 setup=(r/"setup/Setup.cs").read_text()
 assert '--prepare-canaries' not in setup and '--repair-canaries' not in setup
-assert 'level="asInvoker"' in (r/"setup/setup.manifest").read_text()
+assert 'level="requireAdministrator"' in (r/"setup/setup.manifest").read_text()
 assert "<ApplicationManifest>setup.manifest</ApplicationManifest>" in (r/"setup/LinkScope.Setup.csproj").read_text()
 assert "/win32manifest:" in (r/"setup/BuildSetup.cmd").read_text()
 print("PASS: no installer canary worker; explicit UAC manifest on both build paths")

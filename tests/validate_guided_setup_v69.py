@@ -14,7 +14,7 @@ for verb in ['--upgrade','--upgrade-pwa','--desktop-app','--register-pwa','--uni
 assert "$script:clamCheck -in @(3,4,5,7,8,9)" in w
 flow=w.split('function Complete-Operation {',1)[1].split('$install.Add_Click',1)[0]
 assert 'if($rc -eq 0 -and $script:clamCheck -eq 0){Start-CoreInstall;return}' in flow
-assert '$script:serviceRunning -and $script:usnRunning -and $script:clamCheck -eq 0 -and $rc -eq 0' in flow
+assert '$script:serviceRunning -and $script:usnRunning -and $script:remoteRunning -and $script:clamCheck -eq 0 -and $rc -eq 0' in flow
 assert 'if($script:rebootRequired){Stop-Automatic' in flow and 'if($rc -ne 0 -and $rc -ne 21)' in flow
 assert "'--install-clamav-online'" in w and 'FindTrustedGpg();' in s
 assert s.index('DownloadOfficialClamPair(stage,log)') < s.index('VerifyClamPackage(stage,package,log)') < s.index('ProductName(package)')

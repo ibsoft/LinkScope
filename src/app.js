@@ -47,7 +47,7 @@ async function request(url,data){
     if(controller)options.signal=controller.signal;
     const timeout=controller?setTimeout(()=>controller.abort(),url==='/ui/endpoint-external-probe'?25000:url==='/ui/endpoint-audit-probe'||['/ui/endpoint-alert-read','/ui/endpoint-alert-retry'].includes(url)?20000:12000):null;
     if(data!==undefined){
-        options.method='POST';options.headers={'Content-Type':'application/json','X-CSRF-Token':csrf};options.body=JSON.stringify(data);
+        options.method='POST';options.headers={'Content-Type':'application/json','X-CSRF-Token':csrf,'X-Request-Nonce':Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('')};options.body=JSON.stringify(data);
     }
     let response,result;try{response=await fetch(url,options);try{result=await response.json();}catch(e){if(response.ok)throw e;result={error:'Request failed (HTTP '+response.status+').'};}}finally{if(timeout)clearTimeout(timeout);}
     if(!response.ok){
@@ -70,7 +70,7 @@ function checkboxList(id,options,selected){
     byId(id).replaceChildren(...options.map(k=>{const lab=element('label');const box=element('input');box.type='checkbox';box.value=k;box.checked=selected.includes(k);lab.append(box,document.createTextNode(' '+label(k)));return lab;}));
 }
 const checked=id=>Array.from(byId(id).querySelectorAll('input:checked'),c=>c.value);
-const numbers=['CpuAlertPercent','RamAlertPercent','DiskAlertPercent','ProbeAlertCount','NetworkCardHours','Port','IntervalSeconds','TimeoutMs','ResourceSeconds','InventoryMinutes','LowLifePercent','EventsPerChannel'];
+const numbers=['CpuAlertPercent','RamAlertPercent','DiskAlertPercent','ProbeAlertCount','NetworkCardHours','Port','IntervalSeconds','TimeoutMs','ResourceSeconds','RemoteTransferMiB','DesktopSessionMinutes','InventoryMinutes','LowLifePercent','EventsPerChannel'];
 const strings=['BrandLabel','BindAddress','HostName','InterfaceName','CertificateThumbprint'];
 const flags=['RequireLogin','UseHttps','WriteDiskEvents'];
 let config;
@@ -348,9 +348,21 @@ function readEndpoint(){const e={SignatureScheduleFrequency:byId('EndpointSignat
 function fillIntegrity(c){const i=c.Integrity;byId('IntegrityEnabled').checked=i.Enabled;byId('IntegrityInterval').value=i.IntervalSeconds;byId('IntegrityRecursive').checked=i.Recursive;byId('IntegrityWriteEvents').checked=i.WriteEvents;for(const key of ['Paths','ExcludedPaths','ExcludedPatterns'])byId('Integrity'+key).value=(i[key]||[]).join('\n');byId('IntegrityReason').value='';}
 async function loadSettings(){
     const model=await request('/ui/settings');config=model.config;fillIntegrity(config);fillEndpoint(config);loadResponseSuggestions(model);fillTelemetryExport(model);fillSiem(model);showRestart(model);formDirty=false;fillDelivery(model);fillLogs(model);fillAi(model);fillDatabaseMaintenance(model);
+    if(byId('DeveloperRemoteDesktopHttp')){
+        const dev=byId('DeveloperRemoteDesktopHttp'),status=byId('developer-options-status');
+        dev.checked=model.developmentRemoteHttp===true;
+        dev.disabled=!model.developmentLoopback||model.httpsEnabled===true||!csrf;
+        status.textContent=!model.developmentLoopback?'Unavailable — this browser is not on loopback.':model.httpsEnabled?'Disabled — production HTTPS is active.':model.developmentRemoteHttp?'Enabled — loopback HTTP only.':'Disabled — HTTPS required.';
+        dev.onchange=async()=>{
+            dev.disabled=true;
+            try{const res=await request('/ui/desktop',{action:dev.checked?'development-enable':'development-disable',width:1280,quality:60});dev.checked=res.enabled===true;status.textContent=res.enabled?'Enabled — loopback HTTP only.':'Disabled — HTTPS required.';}
+            catch(ex){dev.checked=model.developmentRemoteHttp===true;status.textContent='Unavailable — '+ex.message;}
+            finally{dev.disabled=!model.developmentLoopback||model.httpsEnabled===true||!csrf;}
+        };
+    }
     byId('origin').textContent='Current listener · '+model.activeOrigin;
     byId('AllowedClientIPs').value=(config.AllowedClientIPs||[]).join('\n');byId('firewall-client-ip').textContent='Current client IP · '+model.clientIp;
-    [...numbers,...strings].forEach(k=>byId(k).value=config[k]??'');flags.forEach(k=>byId(k).checked=k==='RequireLogin'||config[k]);byId('RequireLogin').disabled=true;
+    [...numbers,...strings].forEach(k=>byId(k).value=config[k]??(k==='RemoteTransferMiB'?8:k==='DesktopSessionMinutes'?60:''));flags.forEach(k=>byId(k).checked=k==='RequireLogin'||config[k]);byId('RequireLogin').disabled=true;
     byId('certMode').value=config.CertificateThumbprint?'custom':'auto';certFields();
     byId('targets').value=config.Targets.map(t=>t.Address+' '+t.Name).join('\n');
     targetRules.clear();config.Targets.forEach(t=>targetRules.set(t.Address,{...t}));renderRules();
@@ -393,6 +405,38 @@ function setupSettingsHelp(){
     close.addEventListener('click',()=>dialog.close());
     dialog.addEventListener('close',()=>{if(opener&&opener.isConnected)opener.focus();opener=null;});
     dialog.addEventListener('click',event=>{if(event.target!==dialog)return;const r=dialog.getBoundingClientRect();if(event.clientX<r.left||event.clientX>r.right||event.clientY<r.top||event.clientY>r.bottom)dialog.close();});
+}
+// The browser can prepare a policy change, but cannot modify the OS-owned authorization boundary.
+function setupRemoteDirectories(session){
+    const section=byId('remote-transfer-settings'), dialog=byId('remote-root-dialog');if(!section||!dialog)return;
+    const list=byId('remote-root-list'), status=byId('remote-root-status'), select=byId('remote-root-drive'), folders=byId('remote-root-folders'), ds=byId('remote-root-dialog-status'), prepare=byId('remote-root-prepare');
+    const canUse=session.admin&&session.mfaEnabled&&(location.protocol==='https:'||session.developmentRemoteHttp===true);
+    let roots=[], current='', verified=false, busy=false, generation=0;
+    const call=(action,path)=>request('/ui/files',{action,path});
+    const setBusy=v=>{busy=v;select.disabled=v;byId('remote-root-up').disabled=v||current===select.value;prepare.disabled=v||!verified||current===select.value;byId('remote-root-refresh').disabled=v||!canUse;byId('remote-root-choose').disabled=v||!canUse;};
+    async function refreshRoots(){
+        if(!canUse){list.textContent='Administrator MFA and HTTPS (or explicitly enabled localhost development HTTP) are required.';return;}
+        setBusy(true);status.textContent='';
+        try{const data=await call('drives','');if(!Array.isArray(data.roots))throw Error('Invalid drive response.');roots=data.roots.filter(x=>x.path);list.replaceChildren();const configured=roots.filter(x=>x.path.startsWith('write:'));
+            if(!configured.length)list.append(element('p','No additional application directories are authorized.'));
+            for(const r of configured){const row=element('div');row.className='remote-root-row';row.append(element('span',r.displayPath||r.path.slice(6)));const check=element('button','Verify');check.type='button';check.className='secondary';const result=element('small','Configured · not yet verified');check.onclick=async()=>{if(busy)return;setBusy(true);check.disabled=true;try{const d=await call('list',r.path);result.textContent=d.writable===true?'Root accessible · write scope authorized; NTFS still applies':'Read-only or unavailable';}catch(e){result.textContent=e.message;}finally{check.disabled=false;setBusy(false);}};row.append(check,result);list.append(row);}
+        }catch(e){roots=[];list.textContent='Unable to load authorized directories.';status.textContent=e.message;}finally{setBusy(false);}
+    }
+    function clearApproval(){byId('remote-root-approval').hidden=true;byId('remote-root-command').value='';}
+    async function browse(next){const id=++generation;current=next;verified=false;clearApproval();setBusy(true);folders.replaceChildren();byId('remote-root-path').textContent=next;ds.textContent='Reading directories…';try{const data=await call('list',next);if(id!==generation)return;if(!Array.isArray(data.entries)||typeof data.displayPath!=='string')throw Error('Invalid folder response.');current=data.displayPath;byId('remote-root-path').textContent=current;verified=true;const entries=data.entries.filter(x=>x.directory&&!x.blocked).sort((a,b)=>a.name.localeCompare(b.name));for(const entry of entries){const b=element('button',entry.name);b.type='button';b.className='secondary remote-root-folder';b.onclick=()=>browse(current.replace(/\\$/,'')+'\\'+entry.name);folders.append(b);}if(!entries.length)folders.append(element('p','No accessible subdirectories.'));ds.textContent=data.truncated?'First 500 entries only. Select an available folder.':'';}catch(e){if(id===generation)ds.textContent=e.message;}finally{if(id===generation)setBusy(false);}}
+    byId('remote-root-refresh').onclick=refreshRoots;
+    byId('remote-root-choose').onclick=async()=>{if(busy)return;await refreshRoots();const drives=roots.filter(x=>/^[A-Za-z]:\\$/.test(x.path));if(!drives.length){status.textContent=status.textContent||'No accessible fixed drives. Check File Manager license and policy.';return;}select.replaceChildren();for(const d of drives){const o=element('option',d.displayPath||d.path);o.value=d.path;select.append(o);}dialog.showModal();await browse(select.value);};
+    select.onchange=()=>browse(select.value);
+    byId('remote-root-up').onclick=()=>{const p=current.replace(/\\$/,'');const n=p.lastIndexOf('\\');browse(n<=2?select.value:p.slice(0,n));};
+    byId('remote-root-close').onclick=()=>dialog.close();dialog.addEventListener('close',()=>{++generation;clearApproval();setBusy(false);});
+    prepare.onclick=()=>{if(!verified||busy||current===select.value)return;
+        // Encode the selected path as data, never interpolate it into executable PowerShell syntax.
+        const encoded=btoa(String.fromCharCode(...new TextEncoder().encode(current)));
+        byId('remote-root-command').value=["$ErrorActionPreference = 'Stop'","$folder = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('"+encoded+"'))","$key = 'HKLM:\\SOFTWARE\\LinkScope\\RemoteManagement'","if (-not [Environment]::Is64BitProcess) { throw 'Use 64-bit PowerShell' }","if (-not (Test-Path -LiteralPath $folder -PathType Container)) { throw 'Directory not found' }","$old = @((Get-ItemProperty -LiteralPath $key -ErrorAction Stop).WritableRoots) | Where-Object { $_ }","$new = @($old | Where-Object { $_ -ne $folder }) + @($folder)","if ($new.Count -gt 32) { throw 'Maximum 32 authorized roots' }","New-ItemProperty -LiteralPath $key -Name WritableRoots -PropertyType MultiString -Value ([string[]]$new) -Force | Out-Null"].join('\n');
+        byId('remote-root-approval').hidden=false;byId('remote-root-command').focus();
+    };
+    byId('remote-root-select-command').onclick=()=>{byId('remote-root-command').focus();byId('remote-root-command').select();};
+    section.addEventListener('toggle',()=>{if(section.open&&!busy)refreshRoots();});setBusy(false);if(section.open)refreshRoots();
 }
 function settingsPage(){
     setupSettingsHelp();
@@ -447,13 +491,14 @@ function settingsPage(){
             }
             next.AllowedClientIPs=byId('AllowedClientIPs').value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
             if(JSON.stringify(next.AllowedClientIPs)!==JSON.stringify(config.AllowedClientIPs||[])&&!(await confirmAction('Apply IP firewall allowlist?', 'Remote clients outside the listed addresses and CIDR subnets will be denied immediately, including API clients. Localhost is always allowed.', 'Apply allowlist')))return;
+            if(next.BindAddress!==config.BindAddress&&!(await confirmAction('Change listening IP?', 'If the new listening IP is not already allowed, it will be added to the IP firewall allowlist. Other client IPs must still be allowed separately. The change requires a restart.', 'Save listening IP')))return;
             if(byId('certMode').value==='auto')next.CertificateThumbprint='';
             next.Targets=targetLines().map(t=>({...targetRules.get(t.Address),...t}));
             next.EventChannels=checked('channels');next.ExtraCategories=checked('extras');
             if(next.DatabaseMaintenance.Enabled&&JSON.stringify(next.DatabaseMaintenance)!==JSON.stringify(config.DatabaseMaintenance)&&!(await confirmAction('Apply retention policy?', 'Saving this retention policy starts permanent database cleanup. Continue only after making a backup.', 'Save and enable cleanup', true)))return;
             done=LinkScopeBusy.begin('Saving settings…');
             const res=await request('/ui/settings',next);await loadSettings();window.LinkScopeToast.brand(config.BrandLabel);
-            notice(res.restartRequired?(byId('restart-service').hidden?'Settings saved. Restart the console process on the monitoring host.':'Settings saved. Use Restart LinkScope under Network probes to apply the changes.'):'Settings saved.');
+            notice((res.listenerIpAdded?'Listening IP added to the IP firewall allowlist. ':'')+(res.restartRequired?(byId('restart-service').hidden?'Settings saved. Restart the console process on the monitoring host.':'Settings saved. Use Restart LinkScope under Network probes to apply the changes.'):'Settings saved.'));
         }catch(ex){failure(ex);}finally{done();}};
     byId('tokenForm').onsubmit=async e=>{e.preventDefault();const done=LinkScopeBusy.begin('Generating token…');
         try{const res=await request('/ui/tokens',{name:byId('tokenName').value,days:Number(byId('tokenDays').value),categories:checked('scopes')});
@@ -1627,6 +1672,7 @@ async function start(){
     }
     const session=await request('/ui/session');csrf=session.admin?(session.csrf||''):'';
     if(page==='settings'){
+        setupRemoteDirectories(session);
         await settingsPage();
         if(location.hash)revealCategory();
         return;

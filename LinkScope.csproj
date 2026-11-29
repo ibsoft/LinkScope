@@ -39,6 +39,22 @@
     <EmbeddedResource Include="src\pwa-512.png"><LogicalName>pwa-512.png</LogicalName></EmbeddedResource>
     <!-- Explicit entries for the legacy Visual Studio project system. The real build also refreshes these from disk. -->
     <Compile Include="src\Access.cs" />
+    <Compile Include="src\LicenseFormat.cs" />
+    <Compile Include="src\LicenseTrust.cs" />
+    <Compile Include="src\ProductActivation.cs" />
+    <Compile Include="src\RemoteFileClient.cs" />
+    <Compile Include="src\DesktopViewer.cs" />
+    <Compile Include="src\DesktopProtocol.cs" />
+    <Compile Include="src\DesktopPolicy.cs" />
+    <EmbeddedResource Include="src\desktop.js"><LogicalName>desktop.js</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="src\desktop.css"><LogicalName>desktop.css</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="src\remote-control.html"><LogicalName>remote-control.html</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="src\remote-viewer.html"><LogicalName>remote-viewer.html</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="src\files.html"><LogicalName>files.html</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="src\files.js"><LogicalName>files.js</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="src\files.css"><LogicalName>files.css</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="src\activation.html"><LogicalName>activation.html</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="src\activation.js"><LogicalName>activation.js</LogicalName></EmbeddedResource>
     <Compile Include="src\AdminPasswords.cs" />
     <Compile Include="src\AiAssist.cs" />
     <Compile Include="src\AiEvidence.cs" />
@@ -180,29 +196,48 @@
     <None Include="tests\Verify-SourceBuild.ps1" />
     <None Include="VISUAL-STUDIO-SETUP.md" />
   </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="remote\LinkScope.RemoteService.csproj">
+      <Project>{BC9D8F87-3848-4525-9E13-718F10D5E687}</Project><Name>LinkScope.RemoteService</Name>
+      <ReferenceOutputAssembly>false</ReferenceOutputAssembly><Private>false</Private>
+    </ProjectReference>
+    <None Include="setup\RemoteSetup.cs" />
+  </ItemGroup>
   <Target Name="BuildLinkScopeSetup" AfterTargets="Build" Condition="'$(DesignTimeBuild)' != 'true' And '$(SkipCompilerExecution)' != 'true'">
     <PropertyGroup>
       <_SetupProject>$(MSBuildProjectDirectory)\setup\LinkScope.Setup.csproj</_SetupProject>
       <_SetupStage>$(MSBuildProjectDirectory)\setup\bin\$(Configuration)\</_SetupStage>
+      <_RemotePayload>$(MSBuildProjectDirectory)\remote\bin\$(Configuration)\LinkScope.RemoteService.exe</_RemotePayload>
+      <_AgentPayload>$(MSBuildProjectDirectory)\remote\bin\$(Configuration)\LinkScope.SessionAgent.exe</_AgentPayload>
       <_SetupDestination>$(TargetDir)LinkScopeSetup.exe</_SetupDestination>
       <_SetupMsi>$(MSBuildProjectDirectory)\deploy\clamav-latest.msi</_SetupMsi>
       <_SetupSig>$(_SetupMsi).sig</_SetupSig>
     </PropertyGroup>
     <Message Text="Building LinkScopeSetup.exe from $(TargetPath)" Importance="high" />
     <Error Condition="!Exists('$(TargetPath)')" Text="Cannot build LinkScope Setup: compiled LinkScope.exe was not found at $(TargetPath)." />
+    <Error Condition="!Exists('$(_RemotePayload)')" Text="Remote Service payload missing." />
+    <MSBuild Projects="$(MSBuildProjectDirectory)\remote\LinkScope.RemoteService.csproj" Targets="Build"
+             Properties="Configuration=$(Configuration);Platform=x64;BuildSessionAgent=true"
+             RemoveProperties="OutDir;OutputPath;AssemblyName;TargetName;OutputType;IntermediateOutputPath;BaseIntermediateOutputPath;MSBuildProjectExtensionsPath;BuildProjectReferences"
+             BuildInParallel="false" />
+    <Error Condition="!Exists('$(_AgentPayload)')" Text="Desktop agent payload missing." />
     <Delete Files="$(_SetupDestination)" />
     <MSBuild Projects="$(_SetupProject)" Targets="Rebuild"
-             Properties="Configuration=$(Configuration);Platform=x64;LinkScopePayload=$(TargetPath);OutputPath=$(_SetupStage);OutDir=$(_SetupStage)"
+             Properties="Configuration=$(Configuration);Platform=x64;LinkScopePayload=$(TargetPath);RemotePayload=$(_RemotePayload);AgentPayload=$(_AgentPayload);OutputPath=$(_SetupStage);OutDir=$(_SetupStage)"
              RemoveProperties="TargetFramework;TargetFrameworkVersion;TargetFrameworkIdentifier;TargetFrameworkProfile;PlatformTarget;AssemblyName;TargetName;TargetExt;IntermediateOutputPath;BaseIntermediateOutputPath;MSBuildProjectExtensionsPath;StartupObject;OutputType;ApplicationIcon;DesignTimeBuild;SkipCompilerExecution;BuildingProject;BuildProjectReferences"
              BuildInParallel="false" />
     <Error Condition="!Exists('$(_SetupStage)LinkScopeSetup.exe')" Text="Setup compilation did not produce LinkScopeSetup.exe." />
     <Copy SourceFiles="$(_SetupMsi)" DestinationFolder="$(TargetDir)deploy" SkipUnchangedFiles="true" Condition="Exists('$(_SetupMsi)')" />
     <Copy SourceFiles="$(_SetupSig)" DestinationFolder="$(TargetDir)deploy" SkipUnchangedFiles="true" Condition="Exists('$(_SetupSig)')" />
+    <Copy SourceFiles="$(_RemotePayload)" DestinationFolder="$(TargetDir)" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="$(_AgentPayload)" DestinationFolder="$(TargetDir)" SkipUnchangedFiles="true" />
     <Copy SourceFiles="$(_SetupStage)LinkScopeSetup.exe" DestinationFiles="$(_SetupDestination)" />
     <Error Condition="!Exists('$(_SetupDestination)')" Text="LinkScope Setup output is missing: $(_SetupDestination)." />
     <Message Text="Setup generated: $(_SetupDestination)" Importance="high" />
   </Target>
   <Target Name="CleanLinkScopeSetup" AfterTargets="Clean" Condition="'$(DesignTimeBuild)' != 'true'">
+    <Delete Files="$(TargetDir)LinkScope.RemoteService.exe" Condition="'$(TargetDir)' != ''" />
+    <Delete Files="$(TargetDir)LinkScope.SessionAgent.exe" Condition="'$(TargetDir)' != ''" />
     <Delete Files="$(TargetDir)LinkScopeSetup.exe" Condition="'$(TargetDir)' != ''" />
     <Delete Files="$(MSBuildProjectDirectory)\bin\$(Configuration)\LinkScopeSetup.exe" />
     <RemoveDir Directories="$(MSBuildProjectDirectory)\setup\bin\$(Configuration);$(MSBuildProjectDirectory)\setup\obj\$(Configuration)" />

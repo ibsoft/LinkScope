@@ -1,0 +1,16 @@
+from pathlib import Path
+import re, os, base64
+from playwright.sync_api import sync_playwright
+r=Path(__file__).resolve().parents[1];s=r/'src'
+html=(s/'settings.html').read_text();section=html[html.index('<details class="settings-category" id="remote-transfer-settings"'):].split('</details>',1)[0]+'</details>';dialog=html[html.index('<dialog id="remote-root-dialog"'):].split('</dialog>',1)[0]+'</dialog>'
+js=(s/'app.js').read_text();js=js[js.index('function setupRemoteDirectories('):js.index('function settingsPage(){')]
+assert 'settings-category-icon' in section
+assert 'ProvisionFileExchange(log)' not in (r/'setup/RemoteSetup.cs').read_text()
+broker=(r/'remote/FileExchange.cs').read_text();assert 'roots.Add(new {path=""' not in broker and 'if(!IsTransfer(relative)&&!IsDrive(relative)&&!IsWritePath(relative))' in broker
+assert 'CheckTransferAcl(current,true,true)' in broker and 'ProtectedWritePath(full)' in broker
+assert not (s/'LicenseTrust.cs').exists()
+with sync_playwright() as pw:
+    browser=pw.chromium.launch(executable_path=os.environ.get('CHROMIUM_PATH','/usr/bin/chromium'),args=['--no-sandbox','--disable-dev-shm-usage']);p=browser.new_page();p.set_content(section+dialog)
+    p.evaluate(r'''()=>{window.calls=[];window.byId=id=>document.getElementById(id);window.element=(tag,text)=>{const e=document.createElement(tag);if(text!=null)e.textContent=text;return e};window.request=async(url,input)=>{calls.push(input);if(input.action==='drives')return {roots:[{path:'',label:'Legacy'},{path:'C:\\',displayPath:'C:\\'},{path:'write:C:\\Approved',displayPath:'C:\\Approved'}]};if(input.path.startsWith('write:'))return {entries:[],writable:true,displayPath:'C:\\Approved'};return {entries:input.path==='C:\\'?[{name:"App's folder",directory:true},{name:'Blocked',directory:true,blocked:true}]:[],displayPath:input.path};};}''')
+    p.add_script_tag(content=js.replace('location.protocol',"'https:'"));p.evaluate('setupRemoteDirectories({admin:true,mfaEnabled:true})');p.locator('summary').click();p.wait_for_function("document.querySelector('#remote-root-list').textContent.includes('Approved')");p.get_by_role('button',name='Verify',exact=True).click();p.wait_for_function("document.querySelector('#remote-root-list').textContent.includes('Root accessible')");p.click('#remote-root-choose');p.wait_for_function("document.querySelector('#remote-root-folders').textContent.includes(\"App's folder\")");assert p.locator('#remote-root-prepare').is_disabled();assert p.get_by_role('button',name='Blocked').count()==0;p.get_by_role('button',name="App's folder").click();p.wait_for_function("!document.querySelector('#remote-root-prepare').disabled");p.click('#remote-root-prepare');cmd=p.locator('#remote-root-command').input_value();encoded=re.search(r"FromBase64String\('([^']+)'\)",cmd).group(1);assert base64.b64decode(encoded).decode()=="C:\\App's folder";assert 'MultiString' in cmd and 'Set-Acl' not in cmd;assert all(c['action'] in ('drives','list') for c in p.evaluate('calls'));browser.close()
+print('PASS: icon, legacy removal, remote directory picker, blocked entry filtering, root restriction, approved-root verification, data-only local approval command, no browser policy mutations.')

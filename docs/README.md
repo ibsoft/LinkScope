@@ -124,6 +124,8 @@ Set **Brand label** (`BrandLabel`) to the text you want before **LinkScope** in 
 | HTTPS certificate / Certificate thumbprint | `CertificateThumbprint` | Empty | **LinkScope self-signed certificate** uses the thumbprint saved by setup. **My Windows certificate** uses the 40-hex-character Windows store thumbprint you enter. Spaces are stripped. |
 | Require dashboard login on localhost | `RequireLogin` | `true` | When cleared, local visitors can read the network and core system-health views. Settings, token management and administrative actions require an admin session. Remote dashboard users sign in. The machine API always requires a bearer token. |
 
+When a listening IP is changed through Settings, LinkScope adds it to the IP firewall allowlist if no existing rule already permits it. Other client IPs still need their own allowlist rules and any necessary Windows Firewall access. This does not guarantee access when a host connection uses a different source IP.
+
 ### Network probes
 
 | Settings field | JSON property | Default | Accepted value and effect |
