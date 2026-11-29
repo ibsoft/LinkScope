@@ -50,6 +50,10 @@ html[data-theme=dark] #linkscope-toasts .ls-toast:is(.ls-error,.ls-critical){--t
 #linkscope-toasts .ls-toast-actions button{background:transparent;color:var(--toast-fg);border-color:var(--toast-accent)}
 #linkscope-toasts .ls-toast-actions button:hover:not(:disabled){background:var(--toast-border);color:var(--toast-fg)}
 #linkscope-toasts .ls-toast-actions button:focus-visible{outline-color:var(--toast-fg)}
+#linkscope-toasts .ls-toast{position:relative;padding-right:48px}
+#linkscope-toasts .ls-toast-close{position:absolute;top:7px;right:7px;width:32px;height:32px;display:grid;place-items:center;padding:0;border:1px solid transparent;border-radius:6px;background:transparent;color:var(--toast-fg);font:24px/1 "Segoe UI",sans-serif;cursor:pointer}
+#linkscope-toasts .ls-toast-close:hover{background:var(--toast-border)}
+#linkscope-toasts .ls-toast-close:focus-visible{outline:2px solid var(--toast-fg);outline-offset:2px}
 
 /* Alert investigation dialog: the original evidence is never rendered as HTML. */
 .ls-alert-clickable{cursor:pointer}.ls-alert-clickable:hover td{background:color-mix(in srgb,var(--ink,#17343d) 5%,transparent)}

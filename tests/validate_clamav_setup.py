@@ -19,7 +19,7 @@ for key in ['TCPAddr 127.0.0.1','TCPSocket 3310','StreamMaxLength 100M','MaxFile
 for key in ['StandardRegistryPaths','NativeService','VerifyClamTree','ReparsePoint','FileMode.CreateNew','File.Replace(temp,path,backup)','File.Move(temp,path)','FreshClamProcessPresent','if(ServiceImage(name)==null)RunClamTool','--install-service','start= auto','GetExtendedTcpTable','QueryServiceStatusEx','LoopbackOnly','OwnsConnection','ClamCommand("PING")','ClamCommand("VERSION")','ClamCommand("INSTREAM")','CheckClamAv(log)','WaitForStatus','CreateNoWindow=true','900000','DatabaseCustomURL','ClamStale']:
     assert key in clam,key
 for code in [0,3,4,5,6,7,8,9]: assert re.search(r'^\s*'+str(code)+r' \{',wizard,re.M),code
-for key in ['--configure-clamav','--install-clamav','--check-clamav','Check again','3010','1641','-Verb RunAs','Configure / repair ClamAV']:
+for key in ['--configure-clamav','--install-clamav','--check-clamav','Check again','3010','1641','Administrator worker running','Configure / repair ClamAV']:
     assert key in wizard,key
 # Wizard must launch a script file, not an oversized encoded command.
 assert '-ExecutionPolicy Bypass -File' in setup and '-EncodedCommand' not in setup

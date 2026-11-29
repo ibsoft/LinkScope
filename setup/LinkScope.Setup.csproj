@@ -17,6 +17,8 @@
     <IntermediateOutputPath>obj\$(Configuration)\</IntermediateOutputPath>
     <OutputPath Condition="'$(OutputPath)' == ''">bin\$(Configuration)\</OutputPath>
     <LinkScopePayload Condition="'$(LinkScopePayload)' == ''">$(MSBuildProjectDirectory)\..\bin\$(Configuration)\LinkScope.exe</LinkScopePayload>
+    <RemotePayload Condition="'$(RemotePayload)' == ''">$(MSBuildProjectDirectory)\..\remote\bin\$(Configuration)\LinkScope.RemoteService.exe</RemotePayload>
+    <AgentPayload Condition="'$(AgentPayload)' == ''">$(MSBuildProjectDirectory)\..\remote\bin\$(Configuration)\LinkScope.SessionAgent.exe</AgentPayload>
   </PropertyGroup>
   <ItemGroup>
     <Reference Include="System" />
@@ -27,6 +29,7 @@
     <Reference Include="System.Security" />
     <Reference Include="System.Web.Extensions" />
     <Compile Include="Setup.cs" />
+    <Compile Include="RemoteSetup.cs" />
     <Compile Include="EndpointPermissions.cs" />
     <Compile Include="..\src\CanaryTemplates.cs" />
     <Compile Include="..\src\ClamUpdateWorker.cs" />
@@ -40,6 +43,12 @@
       <LogicalName>LinkScope.exe</LogicalName>
       <WithCulture>false</WithCulture>
     </EmbeddedResource>
+    <EmbeddedResource Include="$(RemotePayload)">
+      <LogicalName>LinkScope.RemoteService.exe</LogicalName><WithCulture>false</WithCulture>
+    </EmbeddedResource>
+    <EmbeddedResource Include="$(AgentPayload)">
+      <LogicalName>LinkScope.SessionAgent.exe</LogicalName><WithCulture>false</WithCulture>
+    </EmbeddedResource>
     <EmbeddedResource Include="wizard.ps1">
       <LogicalName>wizard.ps1</LogicalName>
       <WithCulture>false</WithCulture>
@@ -47,6 +56,8 @@
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
   <Target Name="VerifySetupInputs" BeforeTargets="PrepareForBuild">
+    <Error Condition="!Exists('$(RemotePayload)')" Text="Build Remote Service first. Setup payload missing: $(RemotePayload)" />
+    <Error Condition="!Exists('$(AgentPayload)')" Text="Build the desktop agent first. Setup payload missing: $(AgentPayload)" />
     <Error Condition="!Exists('$(LinkScopePayload)')" Text="Build LinkScope first. Setup payload missing: $(LinkScopePayload)" />
     <Error Condition="!Exists('$(MSBuildProjectDirectory)\cisco-talos.gpg')" Text="Missing embedded Cisco Talos release signing key." />
     <Error Condition="!Exists('$(MSBuildProjectDirectory)\wizard.ps1')" Text="Setup wizard source is missing." />

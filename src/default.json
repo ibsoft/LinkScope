@@ -17,6 +17,8 @@
   "CertificateThumbprint": "",
   "RequireLogin": true,
   "ResourceSeconds": 15,
+  "RemoteTransferMiB": 8,
+  "DesktopSessionMinutes": 60,
   "InventoryMinutes": 5,
   "LowLifePercent": 10,
   "WriteDiskEvents": true,

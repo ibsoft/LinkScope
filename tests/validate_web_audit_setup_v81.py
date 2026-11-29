@@ -12,7 +12,7 @@ assert p.index('ReadProcessCreationAuditFlags()')<p.index('RunHidden(')<p.index(
 assert '(after&1)==0||(before&2)!=(after&2)' in p
 assert 'ApplyPermission("channel","",sid)' in p and 'EndpointServiceSid()' in p and 'FileShare.None' in p
 assert 'return failures==0?0:EndpointPermissionReview;' in p and 'failures++' in p
-assert 'int webAudit=ProvisionWebAuditAfterInstall(log);' in setup and 'return webAudit!=0?webAudit:endpoint;' in setup
+assert 'int webAudit=ProvisionWebAuditAfterInstall(log);' in setup and 'return remote!=0?remote:webAudit!=0?webAudit:endpoint;' in setup
 assert 'bool installOperation=verb=="--install"||verb=="--upgrade"||verb=="--upgrade-pwa";' in setup
 assert 'catch(System.ComponentModel.Win32Exception){if(!Program.ServiceMode)throw;return UsnJournalService.FetchProcessAuditPolicy();}' in w
 assert "request[0]==(byte)'!'&&request.Skip(1).All(x=>x==0)" in u

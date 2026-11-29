@@ -19,8 +19,9 @@
    const was=bar.classList.contains('ls-nav-compact');
    if(compact.matches){const focused=nav.contains(document.activeElement);bar.classList.add('ls-nav-compact');if(!was&&focused)toggle.focus();return;}
    bar.classList.remove('ls-nav-compact');
-   const rect=nav.getBoundingClientRect(),last=nav.lastElementChild?.getBoundingClientRect();
-   const narrow=nav.scrollWidth>nav.clientWidth||!!last&&last.right>rect.right+.25;
+   const rect=nav.getBoundingClientRect(),visible=Array.from(nav.children).filter(el=>!el.hidden&&el.getClientRects().length),last=visible[visible.length-1]?.getBoundingClientRect();
+   const control=document.getElementById('ls-control-menu');
+   const narrow=(!control?.open&&nav.scrollWidth>nav.clientWidth)||!!last&&last.right>rect.right+.25;
    const focused=nav.contains(document.activeElement);
    bar.classList.toggle('ls-nav-compact',narrow);
    if(narrow&&!was&&focused)toggle.focus();
@@ -34,6 +35,40 @@
   window.addEventListener('resize',fit);if(typeof ResizeObserver!=='undefined')new ResizeObserver(fit).observe(bar);
   // Brand updates can change available width without changing the viewport.
   const brand=bar.querySelector('.brand');if(brand)new MutationObserver(fit).observe(brand,{childList:true,subtree:true,characterData:true});
+  const control=document.getElementById('ls-control-menu');
+  if(control){
+   let checking=false,refreshPending=false;
+   const update=data=>{
+    const valid=data?.state==='valid';
+    const needsActivation=['inactive','invalid','unconfigured'].includes(data?.state);
+    const heading=document.getElementById('account-license-heading'),action=document.getElementById('account-license-action'),status=document.getElementById('account-license-status');
+    if(heading&&action&&status){
+     heading.textContent=needsActivation?'Product Activation':'Product license';
+     action.textContent=needsActivation?'Open activation':'Manage license';
+     const states={valid:'Licensed',inactive:'Not licensed',invalid:'Invalid or expired license',unconfigured:'Publisher key not configured',unverified:'Unable to verify license'};
+     status.textContent=states[data?.state]||'License status unavailable';
+     status.className='health-badge '+(valid?'ok':needsActivation?'review':'unknown');
+    }
+    const footerLicense=document.getElementById('ls-footer-license');if(footerLicense)footerLicense.hidden=!valid;
+    control.hidden=!valid||!(data.remoteDesktop===true||data.fileManager===true);
+    if(control.hidden)control.open=false;
+    for(const a of control.querySelectorAll('[data-control-path]')){
+     const href=a.dataset.controlPath,enabled=valid&&(href==='/files'?data.fileManager===true:data.remoteDesktop===true);
+     if(enabled){a.href=href;a.removeAttribute('aria-disabled');}else{a.removeAttribute('href');a.setAttribute('aria-disabled','true');}
+     if(enabled&&location.pathname===href)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');
+     a.querySelector('small').hidden=enabled;
+    }
+    fit();
+   };
+   const refresh=async()=>{if(checking){refreshPending=true;return;}checking=true;try{const res=await fetch('/ui/activation',{credentials:'same-origin',cache:'no-store',redirect:'error'});update(res.ok?await res.json():null);}catch(e){update(null);}finally{checking=false;if(refreshPending){refreshPending=false;refresh();}}};
+   control.addEventListener('toggle',()=>{if(control.open)refresh();});
+   document.addEventListener('linkscope:license-changed',()=>refresh());
+   document.addEventListener('pointerdown',e=>{if(!control.contains(e.target))control.open=false;});
+   document.addEventListener('keydown',e=>{if(e.key==='Escape'&&control.open){control.open=false;control.querySelector('summary').focus();}});
+   control.addEventListener('click',e=>{if(e.target.closest('[aria-disabled="true"]')){e.preventDefault();e.stopPropagation();}});
+   document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh();});
+   refresh();setInterval(refresh,30000);
+  }
   fit();if(document.fonts)document.fonts.ready.then(fit);
  });
  window.addEventListener('storage',e=>{if(e.key===key){apply(e.newValue==='dark'?'dark':'light',false);window.dispatchEvent(new Event('resize'));}});

@@ -119,3 +119,25 @@ body>header.ls-header .ls-nav-compact .ls-account-menu :is(a,button){min-height:
 ::view-transition-group(root),::view-transition-old(root),::view-transition-new(root){animation:none!important}
 ::view-transition-old(root){display:none}
 ::view-transition-new(root){mix-blend-mode:normal}
+
+/* V95: licensed Control dropdown, matching the shared header and compact menu. */
+body>header.ls-header #ls-main-nav:has(#ls-control-menu:not([hidden])){overflow:visible}
+body>header.ls-header #ls-control-menu{position:relative;flex:0 0 auto;margin:0;padding:0;min-width:0;background:transparent;border:0;color:#dfedee}
+body>header.ls-header #ls-control-menu>summary{display:flex;align-items:center;gap:6px;min-height:var(--ls-nav-control);padding:0 6px;border-radius:5px;cursor:pointer;list-style:none;font:inherit;white-space:nowrap;box-sizing:border-box}
+body>header.ls-header #ls-control-menu>summary::-webkit-details-marker{display:none}
+body>header.ls-header #ls-control-menu>summary:hover,body>header.ls-header #ls-control-menu[open]>summary,body>header.ls-header #ls-control-menu:has([aria-current=page])>summary{background:#294c57;color:#fff}
+body>header.ls-header #ls-control-menu>summary:focus-visible,body>header.ls-header .ls-control-items a:focus-visible{outline:2px solid #80d5bf;outline-offset:-2px}
+body>header.ls-header .ls-control-items{position:absolute;z-index:60;right:0;top:calc(100% + 4px);width:210px;padding:6px;border:1px solid var(--line,#65838b);border-radius:8px;background:var(--control-bg,#12333e);box-shadow:0 8px 24px #102b3940;box-sizing:border-box}
+body>header.ls-header .ls-control-items a{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 12px;border-radius:5px;color:var(--control-fg,#eefaf7);text-decoration:none;font:inherit;white-space:normal}
+body>header.ls-header .ls-control-items a[href]:hover,body>header.ls-header .ls-control-items a[aria-current=page]{background:var(--control-hover,#294c57)}
+body>header.ls-header .ls-control-items a[aria-disabled=true]{opacity:.6;cursor:not-allowed}
+body>header.ls-header .ls-control-items small{font-size:11px}
+body>header.ls-header .ls-nav-compact #ls-main-nav:has(#ls-control-menu:not([hidden])){overflow:auto}
+body>header.ls-header .ls-nav-compact #ls-control-menu>summary{min-height:44px;padding:10px 12px}
+body>header.ls-header .ls-nav-compact .ls-control-items{position:static;width:auto;margin:2px 6px 6px 20px;box-shadow:none}
+
+/* V105: consistent icons and left-aligned text in the licensed Control menu. */
+body>header.ls-header .ls-control-items a{justify-content:flex-start;gap:10px}
+body>header.ls-header .ls-control-items a>.ls-control-icon{display:block;flex:0 0 16px;width:16px;height:16px;color:inherit;pointer-events:none}
+body>header.ls-header .ls-control-items a>.ls-control-label{flex:1;min-width:0;line-height:1.35}
+body>header.ls-header .ls-control-items a>small{flex:0 0 auto;text-align:right;max-width:62px;line-height:1.2}

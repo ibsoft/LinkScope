@@ -20,23 +20,35 @@ internal static partial class Setup {
         if (s == null) throw new InvalidOperationException("Missing installer resource: " + name);
         return s;
     }
-    static int Wizard() {
+    static int Wizard(bool validateLayout, out string failure, out string wizardLog) {
+        failure=null;wizardLog=null;
+        RequireAdmin();
+        // Elevated scripts and logs must not live in a user-writable TEMP directory.
+        wizardLog=NewLogPath("wizard");
+        using(var logFile=new FileStream(wizardLog,FileMode.CreateNew,FileAccess.Write,FileShare.Read)) {}
         // A short -File invocation avoids CreateProcess's 32767-character limit.
-        string folder=Path.Combine(Path.GetTempPath(),"LinkScopeWizard-"+Guid.NewGuid().ToString("N"));
+        string folder=Path.Combine(LogDirectory,"LinkScopeWizard-"+Guid.NewGuid().ToString("N"));
         string script=Path.Combine(folder,"wizard.ps1");
-        using(var identity=WindowsIdentity.GetCurrent()) {
-            if(new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator))SecureDirectory(folder);
-            else Directory.CreateDirectory(folder);
-        }
+        SecureDirectory(folder);
         try {
             using(var input=Resource("wizard.ps1"))using(var output=new FileStream(script,FileMode.CreateNew,FileAccess.Write,FileShare.None))input.CopyTo(output);
             // Hold a read-only sharing lock for the entire wizard lifetime.
             using(var guard=new FileStream(script,FileMode.Open,FileAccess.Read,FileShare.Read)) {
                 string ps=Path.Combine(Environment.SystemDirectory,@"WindowsPowerShell\v1.0\powershell.exe");
                 var start=new ProcessStartInfo(ps,"-NoLogo -NoProfile -NonInteractive -STA -WindowStyle Hidden -ExecutionPolicy Bypass -File \""+script+"\"");
+                if(validateLayout)start.Arguments+=" -ValidateLayout";
                 start.UseShellExecute=false;start.CreateNoWindow=true;start.WorkingDirectory=Environment.SystemDirectory;
+                start.RedirectStandardError=true;
                 start.EnvironmentVariables["LINKSCOPE_SETUP_EXE"]=Self;
-                using(var child=Process.Start(start)) {child.WaitForExit();return child.ExitCode;}
+                start.EnvironmentVariables["LINKSCOPE_WIZARD_LOG"]=wizardLog;
+                using(var child=Process.Start(start)) {
+                    // Drain errors while the wizard runs, so a hidden PowerShell failure is not lost.
+                    var errors=child.StandardError.ReadToEndAsync();
+                    child.WaitForExit();
+                    string detail=errors.GetAwaiter().GetResult().Trim();
+                    if(child.ExitCode!=0 && detail.Length>0)failure=detail.Length>2400?detail.Substring(0,2400)+"...":detail;
+                    return child.ExitCode;
+                }
             }
         } finally {try{File.Delete(script);Directory.Delete(folder);}catch(IOException){}catch(UnauthorizedAccessException){}}
     }
@@ -151,6 +163,11 @@ internal static partial class Setup {
         if(result==0&&(!File.Exists(ClamdExe)||!File.Exists(FreshExe))){log.WriteLine("Windows Installer returned success, but ClamAV installation was not detected. Verify the installation.");return 4;}
         return result;
     }
+    static void RequireDesktopAgentsClosed() {
+        var agents=Process.GetProcessesByName("LinkScope.SessionAgent");
+        try{if(agents.Length!=0)throw new IOException("Close the LinkScope desktop agent in every Windows session, then retry.");}
+        finally{foreach(var agent in agents)agent.Dispose();}
+    }
     static int Execute(string verb) {
         RequireAdmin();
         string logPath=NewLogPath(verb.TrimStart('-'));
@@ -175,20 +192,40 @@ internal static partial class Setup {
                 if(verb=="--update-clamav")return UpdateClamSignatures(log);
                 if(verb=="--clamav-providers")return EditProviderSources(log);
                 if(verb=="--endpoint-permissions")return EndpointPermissionWizard(log);
+                if(verb=="--desktop-access")return ConfigureManagedDesktop(log);
+                if(verb=="--install-desktop-agent"){
+                    string root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),"LinkScope");
+                    string gatePath=Path.Combine(root,"maintenance.lock");RemotePlain(gatePath);
+                    using(var gate=new FileStream(gatePath,FileMode.Open,FileAccess.ReadWrite,FileShare.None)){
+                        RequireDesktopAgentsClosed();
+                        string payload=Path.Combine(stage,"LinkScope.SessionAgent.exe");
+                        using(var input=Resource("LinkScope.SessionAgent.exe"))using(var output=new FileStream(payload,FileMode.CreateNew,FileAccess.Write,FileShare.None))input.CopyTo(output);
+                        ProvisionDesktopAgent(payload,log);
+                        RequireDesktopAgentsClosed();
+                    }
+                    return 0;
+                }
                 bool installOperation=verb=="--install"||verb=="--upgrade"||verb=="--upgrade-pwa";
-                if(installOperation)PrepareProviderUpgrade(log);
+                bool coreStage=verb=="--upgrade-core"||verb=="--upgrade-core-pwa";
+                bool remoteStage=verb=="--install-remote";
+                if(installOperation||coreStage)PrepareProviderUpgrade(log);
+                if(verb=="--uninstall")RemoveRemote(log);
                 string exe=Path.Combine(stage,"LinkScope.exe");
                 using(var input=Resource("LinkScope.exe"))using(var output=new FileStream(exe,FileMode.CreateNew,FileAccess.Write,FileShare.None))input.CopyTo(output);
-                int result=RunHidden(exe,verb,stage,log);
-                if(result==0&&installOperation){
+                if(remoteStage)return ProvisionRemote(stage,log,logPath);
+                if(verb=="--install-remote-service")return ProvisionRemote(stage,log,logPath,false);
+                string coreVerb=coreStage?(verb=="--upgrade-core-pwa"?"--upgrade-pwa":"--upgrade"):verb;
+                int result=RunHidden(exe,coreVerb,stage,log);
+                if(result==0&&(installOperation||coreStage)){
                     int webAudit=ProvisionWebAuditAfterInstall(log);
                     int endpoint=ProvisionEndpointPermissionsAfterInstall(log,logPath);
-                    return webAudit!=0?webAudit:endpoint;
+                    int remote=installOperation?ProvisionRemote(stage,log,logPath):0;
+                    return remote!=0?remote:webAudit!=0?webAudit:endpoint;
                 }
                 return result;
             }catch(Exception ex){if(verb=="--clamav-providers"){string detail=ProviderFailureDetail(ex);log.WriteLine("Provider configuration failed during: "+providerStage+Environment.NewLine+detail);log.Flush();MessageBox.Show("Could not complete provider configuration.\r\n\r\nStep: "+providerStage+"\r\n"+detail+"\r\n\r\nSetup log: "+logPath,"LinkScope | Third-party signatures",MessageBoxButtons.OK,MessageBoxIcon.Error);}else {log.WriteLine(ex);log.Flush();MessageBox.Show(ex.Message+"\r\n\r\nSetup log: "+logPath,"LinkScope Setup",MessageBoxButtons.OK,MessageBoxIcon.Error);}return 1;}
             finally {
-                try{foreach(string file in new[]{"LinkScope.exe","clamav-latest.msi","clamav-latest.msi.sig","cisco-talos.gpg"})File.Delete(Path.Combine(stage,file));string home=Path.Combine(stage,"gnupg");if(Directory.Exists(home))Directory.Delete(home,true);Directory.Delete(stage);}
+                try{foreach(string file in new[]{"LinkScope.exe","LinkScope.RemoteService.exe","clamav-latest.msi","clamav-latest.msi.sig","cisco-talos.gpg"})File.Delete(Path.Combine(stage,file));string home=Path.Combine(stage,"gnupg");if(Directory.Exists(home))Directory.Delete(home,true);Directory.Delete(stage);}
                 catch(Exception ex){log.WriteLine("Could not clean installer staging directory: "+ex.Message);}
             }
         }
@@ -196,16 +233,21 @@ internal static partial class Setup {
     [STAThread]
     static int Main(string[] args) {
         try {
-            if(args.Length==0){int rc=Wizard();if(rc!=0)MessageBox.Show("Setup wizard failed (exit "+rc+"). Check Windows Application event logs and PowerShell policy.","LinkScope Setup",MessageBoxButtons.OK,MessageBoxIcon.Error);return rc;}
+            if(args.Length==0 || (args.Length==1 && args[0]=="--check-wizard-layout")){
+                bool validateLayout=args.Length!=0;string detail,wizardLog;
+                int rc=Wizard(validateLayout,out detail,out wizardLog);
+                if(rc!=0 && !validateLayout)MessageBox.Show("Setup wizard failed (exit "+rc+").\r\n\r\n"+(detail??"No PowerShell error text was captured. Check Windows Application event logs and PowerShell policy.")+"\r\n\r\nWizard log: "+wizardLog,"LinkScope Setup",MessageBoxButtons.OK,MessageBoxIcon.Error);
+                return rc;
+            }
             if(args.Length==1) {
                 string verb=args[0].ToLowerInvariant();
                 if(verb=="--check-clamav")return CheckClamAvForWizard();
                 if(verb=="-install")verb="--install";
-                if(verb=="--install"||verb=="--upgrade"||verb=="--upgrade-pwa"||verb=="--desktop-app"||verb=="--register-pwa"||verb=="--uninstall"||verb=="--uninstall-clamav"||verb=="--install-clamav"||verb=="--install-clamav-online"||verb=="--configure-clamav"||verb=="--update-clamav"||verb=="--clamav-providers"||verb=="--endpoint-permissions")return Execute(verb);
+                if(verb=="--upgrade-core"||verb=="--upgrade-core-pwa"||verb=="--install-remote"||verb=="--install-remote-service"||verb=="--install-desktop-agent"||verb=="--install"||verb=="--upgrade"||verb=="--upgrade-pwa"||verb=="--desktop-app"||verb=="--register-pwa"||verb=="--uninstall"||verb=="--uninstall-clamav"||verb=="--install-clamav"||verb=="--install-clamav-online"||verb=="--configure-clamav"||verb=="--update-clamav"||verb=="--clamav-providers"||verb=="--endpoint-permissions"||verb=="--desktop-access")return Execute(verb);
             }
             return 2;
         }catch(Exception ex){
-            if(args.Length==0 || (args.Length>0 && args[0]!="--check-clamav"))MessageBox.Show(ex.Message,"LinkScope Setup",MessageBoxButtons.OK,MessageBoxIcon.Error);
+            if(args.Length==0 || (args.Length>0 && args[0]!="--check-clamav" && args[0]!="--check-wizard-layout"))MessageBox.Show(ex.Message,"LinkScope Setup",MessageBoxButtons.OK,MessageBoxIcon.Error);
             return 1;
         }
     }

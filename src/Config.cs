@@ -36,6 +36,8 @@ namespace LinkScope {
         public Target[] Targets {get;set;}
         public bool RequireLogin {get;set;}
         public int ResourceSeconds {get;set;}
+        public int RemoteTransferMiB {get;set;}
+        public int DesktopSessionMinutes {get;set;}
         public int InventoryMinutes {get;set;}
         public int EventsPerChannel {get;set;}
         public string[] EventChannels {get;set;}
@@ -53,7 +55,7 @@ namespace LinkScope {
         public Config() {
             Endpoint=new EndpointSettings();Integrity=new IntegritySettings();DatabaseMaintenance=new DatabaseMaintenanceSettings();TelemetryExport=new TelemetryExportSettings();Delivery=new DeliverySettings();Logging=new LogSettings();Ai=new AiSettings();Siem=new SiemSettings();
             AllowedClientIPs=new string[0]; BrandLabel=""; BindAddress="127.0.0.1"; HostName="localhost"; CertificateThumbprint=""; Port=9876;
-            IntervalSeconds=5; TimeoutMs=1500; InterfaceName=""; RequireLogin=true; ResourceSeconds=15;
+            IntervalSeconds=5; TimeoutMs=1500; InterfaceName=""; RequireLogin=true; ResourceSeconds=15; RemoteTransferMiB=8; DesktopSessionMinutes=60;
             InventoryMinutes=5; EventsPerChannel=25; EventChannels=Channels.Take(5).ToArray();
             CpuAlertPercent=90;RamAlertPercent=90;DiskAlertPercent=90;ProbeAlertCount=3;NetworkCardHours=24;LowLifePercent=10; WriteDiskEvents=true; ExtraCategories=new string[0];
         }
@@ -102,7 +104,7 @@ namespace LinkScope {
             if(!IPAddress.IsLoopback(addr) && (!c.UseHttps||c.HostName=="localhost"))
                 throw new InvalidDataException("A LAN listener needs HTTPS and a DNS name matching its certificate.");
             if(c.Port<1||c.Port>65535||c.IntervalSeconds<1||c.IntervalSeconds>86400||c.TimeoutMs<100||c.TimeoutMs>30000||
-                c.ResourceSeconds<5||c.ResourceSeconds>3600||c.InventoryMinutes<1||c.InventoryMinutes>1440||c.EventsPerChannel<1||c.EventsPerChannel>100||
+                c.RemoteTransferMiB<1||c.RemoteTransferMiB>16||c.DesktopSessionMinutes<1||c.DesktopSessionMinutes>1440||c.ResourceSeconds<5||c.ResourceSeconds>3600||c.InventoryMinutes<1||c.InventoryMinutes>1440||c.EventsPerChannel<1||c.EventsPerChannel>100||
                 new[]{c.CpuAlertPercent,c.RamAlertPercent,c.DiskAlertPercent}.Any(x=>x<1||x>100)||c.NetworkCardHours<1||c.NetworkCardHours>48||c.ProbeAlertCount<1||c.ProbeAlertCount>100||c.LowLifePercent<1||c.LowLifePercent>50) throw new InvalidDataException("One or more numeric settings are outside the displayed ranges.");
             if(!Allowed(c.EventChannels,Channels)||c.EventChannels.Length==0||!Allowed(c.ExtraCategories,Extras))
                 throw new InvalidDataException("Choose supported channels and categories.");

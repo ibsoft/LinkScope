@@ -331,6 +331,18 @@ namespace LinkScope {
             Check(subnets.Length==4&&subnets.Contains("192.168.1.0/24")&&subnets.Contains("10.20.30.0/24"),"CIDR canonical network and mapped IPv4");
             Check(ClientFirewall.Allows("192.168.1.1",subnets)&&ClientFirewall.Allows("192.168.1.254",subnets)&&ClientFirewall.Allows("::ffff:192.168.1.10",subnets)&&!ClientFirewall.Allows("192.168.2.1",subnets),"IPv4 CIDR boundaries");
             Check(ClientFirewall.Allows("2001:db8:1::ffff",subnets)&&!ClientFirewall.Allows("2001:db8:2::1",subnets)&&ClientFirewall.Allows("172.16.4.1",subnets)&&!ClientFirewall.Allows("172.16.4.2",subnets),"IPv6 and single address CIDR");
+            bool listenerAdded;
+            var listenerRules=ClientFirewall.AllowChangedListener("127.0.0.1","192.168.7.22",new[]{"192.168.7.50"},out listenerAdded);
+            Check(listenerAdded&&listenerRules.SequenceEqual(new[]{"192.168.7.50","192.168.7.22"}),"changed LAN listener added without removing client rules");
+            ClientFirewall.AllowChangedListener("127.0.0.1","192.168.1.25",subnets,out listenerAdded);
+            Check(!listenerAdded,"existing subnet permits new listener");
+            ClientFirewall.AllowChangedListener("192.168.7.22","192.168.7.22",new string[0],out listenerAdded);
+            Check(!listenerAdded,"unchanged listener does not alter firewall");
+            ClientFirewall.AllowChangedListener("192.168.7.22","127.0.0.1",new string[0],out listenerAdded);
+            Check(!listenerAdded,"loopback listener is already allowed");
+            var fullRules=Enumerable.Range(0,256).Select(i=>"10.1.0."+i).ToArray();
+            bool listenerFull=false;try{ClientFirewall.AllowChangedListener("127.0.0.1","192.168.7.22",fullRules,out listenerAdded);}catch(InvalidDataException){listenerFull=true;}
+            Check(listenerFull,"full firewall rejects listener addition");
             foreach(string bad in new[]{"0.0.0.0/0","::/0","192.168.1.0/33","2001:db8::/129","192.168.1.0/-1","192.168.1.0/24/1","192.168.1.0/","192.168.1.0/ 24","192.168.01.0/24","::ffff:192.168.1.0/95","fe80::1%4/64"}){
                 bool refused=false;try{ClientFirewall.Validate(new[]{bad});}catch(InvalidDataException){refused=true;}
                 Check(refused&&!ClientFirewall.Allows("192.168.1.10",new[]{bad}),"CIDR invalid rule rejected: "+bad);

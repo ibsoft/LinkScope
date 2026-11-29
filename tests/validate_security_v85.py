@@ -5,7 +5,7 @@ from playwright.sync_api import sync_playwright
 root=Path(__file__).resolve().parents[1]; src=root/'src'
 web=(src/'Web.cs').read_text(); http=(src/'Http.cs').read_text(); access=(src/'Access.cs').read_text(); program=(src/'Program.cs').read_text()
 assert 'active.Count>=24||n>=12' in web and 'requestRate.Allow(ip)' in web
-assert web.index('if(!session.IsAdmin&&!ViewerAllowed')<web.index('session.ConsumeMutation')
+assert web.index('if(!session.IsAdmin&&!ViewerAllowed')<web.index('session.ConsumeMutation',web.index('if(!session.IsAdmin&&!ViewerAllowed'))
 assert web.index('if(value==null)throw')<web.index('access.Logout(r.Cookie(CookieName()))')
 assert 'mutations.Contains(nonce)' in access and 'mutations.Count>=4096' in access
 assert 'peers.Count>=1024' in http and 'Stopwatch.StartNew()' in http

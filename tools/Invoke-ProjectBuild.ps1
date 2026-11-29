@@ -11,6 +11,8 @@ $project = Join-Path $root 'LinkScope.csproj'
 $bin = Join-Path $root "bin\$Configuration"
 $app = Join-Path $bin 'LinkScope.exe'
 $setup = Join-Path $bin 'LinkScopeSetup.exe'
+$remote = Join-Path $bin 'LinkScope.RemoteService.exe'
+$agent = Join-Path $bin 'LinkScope.SessionAgent.exe'
 $logs = Join-Path $root 'build-logs'
 $stamp = (Get-Date -Format 'yyyyMMdd-HHmmss-fff')
 function Find-MSBuild {
@@ -48,14 +50,14 @@ try {
     try {
         if ($Mode -eq 'Clean' -or $Mode -eq 'Rebuild') {
             Run-Target 'Clean'
-            foreach ($output in @($app,$setup)) {
+            foreach ($output in @($app,$setup,$remote,$agent)) {
                 if (Test-Path -LiteralPath $output) { throw "Clean did not remove $output. Close any running build-output executables, then retry. See build-logs." }
             }
             Write-Host 'Clean verified: application and setup outputs are absent.' -ForegroundColor Green
         }
         if ($Mode -ne 'Clean') {
             Run-Target 'Build'
-            foreach ($output in @($app,$setup)) {
+            foreach ($output in @($app,$setup,$remote,$agent)) {
                 if (-not (Test-Path -LiteralPath $output -PathType Leaf)) { throw "MSBuild reported success but the required output is missing: $output" }
             }
             # Verify x64 setup and that it embeds the exact newly built application, without executing either.

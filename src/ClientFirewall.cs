@@ -49,6 +49,14 @@ namespace LinkScope {
             if(entries.Length>256)throw new InvalidDataException("Enter at most 256 allowed IP addresses or CIDR subnets.");
             return entries.Select(entry=>Parse(entry).Text).Distinct(StringComparer.Ordinal).ToArray();
         }
+        internal static string[] AllowChangedListener(string previous,string current,string[] entries,out bool added) {
+            added=false;
+            if(string.Equals(previous,current,StringComparison.OrdinalIgnoreCase)||Allows(current,entries))return entries;
+            if(entries.Length>=256)throw new InvalidDataException("The new listening IP must be allowed, but the IP firewall list is full. Remove an entry and try again.");
+            var updated=Validate(entries.Concat(new[]{current}).ToArray());
+            added=true;
+            return updated;
+        }
         static bool Matches(IPAddress address,Rule rule) {
             if(address.AddressFamily!=rule.Network.AddressFamily)return false;
             byte[] a=address.GetAddressBytes(),b=rule.Network.GetAddressBytes();

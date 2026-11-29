@@ -24,7 +24,7 @@ namespace LinkScope {
             }return found;
         }
         static HttpError Bad(){return new HttpError(400,"Invalid HTTP request.");}
-        internal static Request Read(Stream stream){
+        internal static Request Read(Stream stream,Func<Request,int> bodyLimit=null){
             const int limit=12288;var buffer=new byte[limit];int used=0,end=-1;
             while(used<limit && end<0){
                 int n=stream.Read(buffer,used,limit-used);if(n==0)throw Bad();int from=Math.Max(0,used-3);used+=n;
@@ -42,10 +42,13 @@ namespace LinkScope {
                 if(name.Any(c=>!(c>='a'&&c<='z'||c>='A'&&c<='Z'||c>='0'&&c<='9'||c=='-'))||value.Any(char.IsControl)||r.Headers.ContainsKey(name))throw Bad();
                 r.Headers.Add(name,value);
             }
-            if(r.Header("Host")==null||r.Header("Transfer-Encoding")!=null||r.Header("Content-Encoding")!=null||r.Header("Expect")!=null||r.Header("Upgrade")!=null)throw Bad();
+            if(r.Header("Host")==null||r.Header("Transfer-Encoding")!=null||r.Header("Content-Encoding")!=null||r.Header("Expect")!=null)throw Bad();
+            string upgrade=r.Header("Upgrade");
+            if(upgrade!=null&&!(r.Path=="/ui/desktop-stream"&&first[0]=="GET"&&String.Equals(upgrade,"websocket",StringComparison.OrdinalIgnoreCase)))throw Bad();
             int length=0;string size=r.Header("Content-Length");
             if(size!=null&&!int.TryParse(size,NumberStyles.None,CultureInfo.InvariantCulture,out length))throw Bad();
-            if(length>48*1024)throw new HttpError(413,"Body too large.");
+            int maxBody=bodyLimit==null?48*1024:bodyLimit(r);
+            if(length>maxBody)throw new HttpError(413,"Body too large for this route or configured transfer limit.");
             if(first[0]=="GET"&&length!=0||first[0]=="POST"&&(length<2||!(r.Header("Content-Type")??"").Split(';')[0].Trim().Equals("application/json",StringComparison.OrdinalIgnoreCase)))throw Bad();
             int offset=end+4,count=used-offset;if(count>length)throw Bad();var body=new byte[length];Array.Copy(buffer,offset,body,0,count);
             while(count<length){int n=stream.Read(body,count,length-count);if(n==0)throw Bad();count+=n;}
@@ -167,6 +170,7 @@ namespace LinkScope {
     }
     internal sealed class Reply {
         internal bool RestartAccepted;
+        internal bool Attachment;
         internal int Code=200;internal string Mime="application/json; charset=utf-8",Cookie,Location;internal byte[] Bytes;
         internal static Reply Json(object value){return new Reply{Bytes=Encoding.UTF8.GetBytes(Config.Json().Serialize(value))};}
         internal static Reply Error(int status,string message){var r=Json(new {error=message});r.Code=status;return r;}
@@ -176,6 +180,7 @@ namespace LinkScope {
                 .Append("\r\nContent-Length: ").Append(Bytes.Length).Append("\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nX-Frame-Options: DENY\r\nCross-Origin-Resource-Policy: same-origin\r\nPermissions-Policy: camera=(), microphone=(), geolocation=()\r\nX-Permitted-Cross-Domain-Policies: none\r\n");
             h.Append("Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; img-src 'self' data:; frame-ancestors 'none'; form-action 'self'; base-uri 'none'; object-src 'none'\r\n");
             if(tls)h.Append("Strict-Transport-Security: max-age=31536000\r\n");
+            if(Attachment)h.Append("Content-Disposition: attachment; filename=download.bin\r\n");
             if(Location!=null)h.Append("Location: ").Append(Location).Append("\r\n");
             if(Cookie!=null)h.Append("Set-Cookie: ").Append(Cookie).Append("\r\n");
             if(Code==429)h.Append("Retry-After: 300\r\n");
