@@ -47,6 +47,7 @@
     <Compile Include="..\src\DesktopPolicy.cs">
       <Link>Shared\DesktopPolicy.cs</Link>
     </Compile>
+    <Compile Include="DesktopVideoEncoder.cs" />
     <Compile Include="Entitlements.cs" />
     <Compile Include="FileExchange.cs" />
     <Compile Include="..\src\LicenseFormat.cs">

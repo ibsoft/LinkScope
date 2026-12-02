@@ -65,3 +65,9 @@ body[data-page="remote-control"]{height:100dvh;min-height:0;display:flex;flex-di
 
 /* V109: read-only readiness, no extra chrome around the desktop. */
 .rd-readiness{border:1px solid var(--line,#344755);border-radius:8px;padding:12px;margin:12px 0}.rd-readiness-head{display:flex;align-items:center;justify-content:space-between;gap:8px}.rd-readiness p{margin:8px 0;overflow-wrap:anywhere}.rd-readiness small{display:block;color:var(--muted,#a1aeb8);line-height:1.45}.rd-readiness .rd-icon{padding:5px;width:32px;height:32px}.rd-dialog{max-height:calc(100dvh - 24px);overflow:auto}
+
+.rd-settings-grid[hidden],#rd-remove-profile[hidden]{display:none}
+.rd-settings-pages{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0}
+.rd-settings-pages button[aria-pressed=true]{border-color:#42a79b;box-shadow:inset 0 -2px #42a79b}
+.rd-profile-save{display:flex;flex-wrap:wrap;align-items:center;gap:6px}.rd-profile-save input{flex:1 1 9rem;min-width:0}
+.rd-section #rd-probe,.rd-section #rd-remove-profile{margin-top:8px}

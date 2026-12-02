@@ -1,3 +1,9 @@
+## Remote Desktop video codecs
+
+In Remote Desktop settings, open **Advanced**, choose **H.264** or **VP8** under **Video codec**, and select **Automatic GPU** or **Software**. Use **Set as default** to save the selection in this browser. The **Diagnostics** tab shows the received codec, the encoder that produced the frame, and the browser decoder preference.
+
+Setup installs the optional Windows x64 FFmpeg video encoder when the verified FFmpeg archive is present in the deploy folder and the host has no FFmpeg. See [deployment packages](deploy/README.md). An administrator can place a trusted static build at `%ProgramFiles%\\LinkScope Desktop Sharing\\ffmpeg.exe`. The agent also checks `%SystemRoot%\\System32\\ffmpeg.exe`. Use a build with `libx264` and `libvpx` for software fallback. H.264 can use NVENC, Quick Sync, AMF or hardware Media Foundation. VP8 hardware encoding requires a compatible VA-API build and driver. The agent tries encoders during the approved session and uses JPEG if video encoding is unavailable. The viewer needs HTTPS, WebSocket streaming and a compatible browser video decoder. HTTP polling uses JPEG.
+
 # V69 — Guided deployment center
 
 For normal installation, run **LinkScopeSetup.exe** without arguments from a normal Windows desktop. Choose **Install automatically** (or **Upgrade automatically**). Setup discovers the service and antivirus state, authenticates the local or official online ClamAV package if necessary, configures the engine, deploys LinkScope and checks readiness. The complete manual operation inventory is available under **Advanced / manual**. Administrator approval and trusted GnuPG are still required where applicable. See [V69 setup release and acceptance notes](SETUP-V69.md).

@@ -9,12 +9,13 @@ $completeOperation = $definition.Body.GetScriptBlock()
 function Is-ClamOperation($verb) { return $false }
 function Phase($index,$text,$color) { }
 function Record($message) { }
+function Start-ApprovedDesktopAgent { $script:agentLaunchRequested=$true }
 function Start-Operation($verb) { $script:nextOperation = $verb; return $true }
 function End-Report($title,$message,$complete=$false) { $script:reportTitle = $title; $script:reportComplete = $complete }
 function Stop-Automatic($message) { throw "Unexpected automatic stop: $message" }
 function Reset-Scenario($op,$code,$auto) {
     $script:completedOperation=$op; $script:completedCode=$code; $script:autoActive=$auto
-    $script:nextOperation=''; $script:reportTitle=''; $script:reportComplete=$false
+    $script:agentLaunchRequested=$false; $script:nextOperation=''; $script:reportTitle=''; $script:reportComplete=$false
     $script:servicePresent=$true; $script:serviceRunning=$true; $script:usnRunning=$true
     $script:remoteRunning=$true; $script:clamCheck=0; $script:coreCode=0; $script:rebootRequired=$false
 }
@@ -32,7 +33,7 @@ Reset-Scenario '--install-desktop-agent' 1 $true
 if ($script:reportTitle -ne 'Desktop agent needs attention' -or $script:reportComplete) { throw 'Desktop deployment failure was reported as success.' }
 Reset-Scenario '--install-desktop-agent' 0 $true
 . $completeOperation
-if ($script:reportTitle -ne 'Installation completed' -or -not $script:reportComplete) { throw 'Successful desktop deployment did not finish automatic setup.' }
+if ($script:reportTitle -ne 'Installation completed' -or -not $script:reportComplete -or -not $script:agentLaunchRequested) { throw 'Successful desktop deployment did not finish automatic setup.' }
 Reset-Scenario '--install-desktop-agent' 0 $false
 . $completeOperation
 if ($script:reportTitle -ne 'Desktop agent installed' -or -not $script:reportComplete) { throw 'Manual desktop deployment did not report its result.' }

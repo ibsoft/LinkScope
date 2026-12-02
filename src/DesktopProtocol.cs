@@ -7,6 +7,14 @@ namespace LinkScope.Desktop {
     // Shared local IPC framing. Secrets and credentials never cross HTTP.
     internal static class DesktopProtocol {
         internal const int MaxFrame = 2 * 1024 * 1024;
+        internal const int VideoHeader = 15;
+        internal static bool ValidFrame(byte[] frame, byte requestedCodec) {
+            int n = frame.Length;
+            if (n >= 4 && frame[0] == 255 && frame[1] == 216 && frame[n-2] == 255 && frame[n-1] == 217) return true;
+            return requestedCodec >= 1 && requestedCodec <= 2 && n > VideoHeader &&
+                   frame[0] == 76 && frame[1] == 83 && frame[2] == 86 && frame[3] == 1 &&
+                   frame[4] == requestedCodec && frame[5] <= 1;
+        }
         internal const int MaxInput = 256 * 1024;
         internal const int MaxClipboardBytes = 128 * 1024;
         internal const string Prefix = "LinkScope.Desktop.Attended.v1.";

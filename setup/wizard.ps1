@@ -88,7 +88,7 @@ $manualInstall=Button $ac1 'Install / upgrade only' 16 50 210
 $endpointPermissions=Button $ac1 'Endpoint permissions' 237 50 210
 $remove=Button $ac1 'Uninstall LinkScope' 458 50 210
 $remoteRepair=Button $ac1 'Install / repair Remote Management' 16 104 319
-$desktopAccess=Button $ac1 'Unattended desktop policy' 349 104 319
+$desktopAccess=Button $ac1 'Unattended desktop access' 349 104 319
 $desktopAgent=Button $ac1 'Install / update desktop agent' 16 158 319
 $ac2=Card $advanced 28 396 686 190
 [void](Label $ac2 'Antivirus engine' 16 10 650 29 13 $true)
@@ -214,7 +214,7 @@ function Refresh-Plan {
  if($script:rebootRequired){$clamState.Text='Windows restart required. Restart before continuing the guided installation.'}
  if($script:clamCheck -in @(3,8)){
   if([IO.File]::Exists($msi) -xor [IO.File]::Exists($sig)){$plan.Text='Blocked: local deployment contains only one of the MSI/signature pair. Supply both matching files or remove both for official online acquisition.'}
-  elseif(-not (Has-GpgCandidate)){$plan.Text='Prerequisite: install administrator-managed GnuPG (Gpg4win) in Program Files. Open Advanced / manual for the vendor link. Setup will not bypass package authentication.'}
+  elseif(-not (Has-GpgCandidate)){$plan.Text='Automatic setup will install the signed deploy\gpg4win-5.1.2.exe prerequisite.'}
   elseif([IO.File]::Exists($msi)){$plan.Text='Plan: authenticate the local signed MSI, configure ClamAV, install LinkScope and Remote Management, then verify service readiness.'}
   else{$plan.Text='Plan: acquire the official stable x64 MSI and detached signature from Cisco Talos, authenticate the package, configure ClamAV, then install both LinkScope services. Internet access required.'}
  }elseif($script:clamCheck -eq 0){$plan.Text='Plan: retain the verified antivirus engine, install or upgrade LinkScope and Remote Management, then verify services. Existing protection policy is preserved.'}
@@ -304,6 +304,17 @@ function Begin-LinkScopeInstall {
  if($script:rebootRequired){Stop-Automatic 'Restart Windows before running setup again.';return}
  if($script:clamCheck -in @(13,14)){Stop-Automatic 'Antivirus readiness could not be established. Review administrator logs and retry.';return}
  Phase 0 'Checked' $green;Set-Stage 1 'Preparing antivirus prerequisites.';$runTitle.Text='Preparing antivirus engine'
+ if(-not (Has-GpgCandidate)){
+  $package=Join-Path ([IO.Path]::GetDirectoryName($exe)) 'deploy\gpg4win-5.1.2.exe'
+  try{
+   if(-not [IO.File]::Exists($package)){throw "Missing $package"}
+   $signature=Get-AuthenticodeSignature -LiteralPath $package
+   if($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '(?i)(?:^|, )O="?g10 Code GmbH"?(?:,|$)'){throw 'Gpg4win publisher verification failed.'}
+   $installer=Start-Process -FilePath $package -ArgumentList '/S' -Verb RunAs -Wait -PassThru
+   if($installer.ExitCode -ne 0 -or -not (Has-GpgCandidate)){throw "Gpg4win installation could not be verified (exit $($installer.ExitCode))."}
+   Record 'Gpg4win installed and detected.'
+  }catch{Stop-Automatic $_.Exception.Message;return}
+ }
  if($script:clamCheck -eq 0){Record 'Existing antivirus engine verified; no antivirus installation needed.';Start-CoreInstall;return}
  if($script:clamCheck -eq 6){Stop-Automatic 'Custom ClamAV installation detected. It has not been changed. Review it in Advanced / manual.';return}
  if($script:clamCheck -in @(3,8)){
@@ -327,6 +338,20 @@ $timer.Add_Tick({
  if($script:autoActive -and $op -eq '--install-desktop-agent'){Set-Stage 5 'Checking service status and antivirus readiness.';Phase 5 'Checking...' $teal;$runTitle.Text='Verifying installation'}
  Update-State ($script:lastCheckWasElevated -or (Is-ClamOperation $op)) 'operation'
 })
+function Start-ApprovedDesktopAgent {
+ # Ask the signed-in user's Explorer to start the agent from its normal desktop token.
+ try {
+  $agent=Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'LinkScope Desktop Sharing\LinkScope.SessionAgent.exe'
+  if(!(Test-Path -LiteralPath $agent -PathType Leaf)){return}
+  $shell=New-Object -ComObject Shell.Application
+  $windows=$shell.Windows()
+  $desktopHandle=0
+  $desktop=$windows.FindWindowSW(0,[Type]::Missing,8,[ref]$desktopHandle,1)
+  if($null -eq $desktop){throw 'Windows Explorer desktop is unavailable.'}
+  $desktop.Document.Application.ShellExecute($agent,'--managed-desktop',[IO.Path]::GetDirectoryName($agent),'open',1)
+ }catch{Record ('Could not launch the Session Agent in the current Windows session: '+$_.Exception.Message)}
+}
+
 function Complete-Operation {
  $op=$script:completedOperation;$rc=$script:completedCode
  Record ('Post-operation antivirus readiness code '+$script:clamCheck)
@@ -353,6 +378,7 @@ function Complete-Operation {
   }
   if($op -ne '--install-desktop-agent'){Stop-Automatic 'Unexpected automatic operation; inspect setup logs.';return}
   if($rc -ne 0){Phase 4 'Review required' $amber;End-Report 'Desktop agent needs attention' 'Desktop agent installation failed. If the agent is running, close it in every Windows session; review the administrator install-desktop-agent log and retry in Advanced / manual.';return}
+  Start-ApprovedDesktopAgent
   Phase 4 'Installed' $green;Record 'Desktop agent installed; local viewing approval remains separate.'
   if($script:serviceRunning -and $script:usnRunning -and $script:remoteRunning -and $script:clamCheck -eq 0 -and $rc -eq 0 -and $script:coreCode -eq 0){
    Phase 5 'Verified' $green;Record 'LinkScope, LinkScopeUsn and LinkScopeRemote running; ClamAV readiness and audit prerequisite configuration checks completed.'
@@ -370,7 +396,11 @@ function Complete-Operation {
  if($op -in @('--install-clamav','--install-clamav-online','--configure-clamav','--update-clamav') -and $script:clamCheck -ne 0){End-Report 'Engine review required' 'The operation returned success, but antivirus readiness is not verified.';return}
  if($op -in @('--upgrade','--upgrade-pwa') -and (-not $script:serviceRunning -or -not $script:remoteRunning)){End-Report 'Service review required' 'The worker returned success, but one or more LinkScope services are not running.';return}
  if($op -eq '--install-remote'){Phase 3 'Installed' $green;Record 'Remote Management running; core not restarted.'}
- if($op -eq '--install-desktop-agent'){Phase 4 'Installed' $green;End-Report 'Desktop agent installed' 'Existing approval was retained. Start the agent in the approved Windows account, then refresh Remote Desktop readiness.' $true;return}
+ if($op -eq '--desktop-access'){
+  Start-ApprovedDesktopAgent
+  End-Report 'Desktop access updated' 'If you approved viewing, check the LinkScope tray icon or open LinkScope Desktop Sharing from Start for startup details.' $true;return
+ }
+ if($op -eq '--install-desktop-agent'){Start-ApprovedDesktopAgent;Phase 4 'Installed' $green;End-Report 'Desktop agent installed' 'Existing approval was retained. Open LinkScope Desktop Sharing from Start to check the agent, then refresh Remote Desktop readiness.' $true;return}
  End-Report 'Maintenance completed' 'The selected operation returned success. See the reported service and engine observations; this is not protection certification.' $true
 }
 $install.Add_Click({

@@ -19,7 +19,28 @@
         const badge=document.createElement('span');
         badge.className='log-badge log-'+({Debug:'debug',Info:'info',Warning:'warning',Error:'error'}[item.level]||'info');
         badge.textContent=item.level;tr.insertCell().append(badge);
-        for(const value of [item.module,item.operation,item.message,item.peer||'—',item.status??'—',item.elapsedMs==null?'—':item.elapsedMs+' ms'])tr.insertCell().textContent=value;
+        tr.insertCell().textContent = item.module || '—';
+        const operationCell = tr.insertCell();
+        const messagePreview = document.createElement('span');
+        messagePreview.className = 'log-record-preview';
+        const statusText = LinkScopeLogDetails.httpStatus(item.status);
+        const httpSummary = /^HTTP \d{3}\.?$/.test(item.message || '');
+        messagePreview.textContent = httpSummary && item.status != null ? statusText : item.message || '—';
+        tr.insertCell().append(messagePreview);
+        const duration = item.elapsedMs == null ? '—' : item.elapsedMs + ' ms';
+        for (const value of [item.peer || '—', item.status ?? '—', duration]) tr.insertCell().textContent = value;
+        const levelSummary = {
+            Debug: 'Diagnostic information recorded by the module.',
+            Info: 'An informational event recorded by the module.',
+            Warning: 'The module reported a condition that may need attention.',
+            Error: 'The module reported an error.'
+        };
+        LinkScopeLogDetails.attach(tr, operationCell, item.operation || item.module, 'Application log entry',
+            httpSummary && item.status != null ? statusText : levelSummary[item.level], [
+                ['Message', item.message], ['Level', item.level], ['Module', item.module], ['Operation', item.operation],
+                ['Client / target IP', item.peer], ['HTTP status', statusText], ['Duration', duration],
+                ['Local time', new Date(item.utc).toLocaleString()], ['UTC time', item.utc], ['Record ID', item.id]
+            ]);
         return tr;
     }
     async function load(p,s,criteria,fresh){

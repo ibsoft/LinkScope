@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{title}} · LinkScope</title><style>
+:root{color-scheme:light dark;--bg:#eff4f7;--panel:#fff;--line:#c3d2d9;--ink:#172e3b;--muted:#476271;--accent:#086b66}
+@media(prefers-color-scheme:dark){:root{--bg:#101e28;--panel:#182c38;--line:#34515e;--ink:#e7f2f6;--muted:#b3c9d4;--accent:#78d9cb}}
+*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:20px;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,sans-serif}
+main{width:min(100%,36rem);background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:clamp(22px,6vw,44px)}
+header{display:flex;align-items:center;justify-content:space-between;gap:12px;color:var(--accent)}strong{font-size:1.15rem}small{color:var(--muted)}
+h1{font-size:clamp(1.65rem,5vw,2.4rem);line-height:1.15;margin:1.3em 0 .45em}p{color:var(--muted);margin:0 0 1.5em}
+nav{display:flex;flex-wrap:wrap;gap:12px}a{padding:8px 14px;border:1px solid var(--line);border-radius:7px;color:var(--accent);font-weight:600;text-decoration:none}
+a:hover,a:focus-visible{border-color:var(--accent);text-decoration:underline}
+</style></head><body><main><header><strong>LinkScope</strong><small>{{status}}</small></header>
+<h1>{{title}}</h1><p>{{help}}</p>{{detail}}<nav>{{action}}<a href="/">Dashboard</a></nav></main></body></html>

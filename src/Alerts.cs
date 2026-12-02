@@ -11,7 +11,7 @@ namespace LinkScope {
         public long Since {get;set;} public bool Read {get;set;} public bool Resolved {get;set;}
         internal long Sequence;
         internal long? Ended;
-        internal object View(bool showRead){return new {id=Id,sequence=Sequence,category=Category,severity=Severity,title=Title,message=Message,sinceUtc=Telemetry.Utc(Since),resolved=Resolved,resolvedUtc=Ended.HasValue?Telemetry.Utc(Ended.Value):null,read=showRead?(bool?)Read:null};}
+        internal object View(bool showRead){return new {id=Id,sequence=Sequence,category=Category,severity=Severity,title=Title,message=Message,eventRecord=Category=="events"?Revision:null,sinceUtc=Telemetry.Utc(Since),resolved=Resolved,resolvedUtc=Ended.HasValue?Telemetry.Utc(Ended.Value):null,read=showRead?(bool?)Read:null};}
     }
     internal sealed class Alerts {
         readonly string database;
@@ -150,24 +150,41 @@ namespace LinkScope {
             }
         }
         // Only Endpoint Protection history is affected; keep the global monotonic sequence.
-        internal long ResetEndpointHistory(){
+        internal long ResetEndpointHistory(){return ResetProtectionHistory("endpoint_protection");}
+        internal long ResetProtectionHistory(string category){
             lock(this)using(var db=Open()){
                 db.Exec("BEGIN IMMEDIATE");long cutoff;
                 try{
                     cutoff=Head(db);
-                    db.Exec("DELETE FROM alert_mail_queue WHERE alert_id IN (SELECT id FROM alert_events WHERE category='endpoint_protection')");
-                    db.Exec("DELETE FROM alert_search_index WHERE seq IN (SELECT seq FROM alert_events WHERE category='endpoint_protection')");
-                    db.Exec("DELETE FROM alert_events WHERE category='endpoint_protection'");
+                    db.Exec("DELETE FROM alert_mail_queue WHERE alert_id IN (SELECT id FROM alert_events WHERE category=?)",category);
+                    db.Exec("DELETE FROM alert_search_index WHERE seq IN (SELECT seq FROM alert_events WHERE category=?)",category);
+                    db.Exec("DELETE FROM alert_events WHERE category=?",category);
                     db.Exec("COMMIT");
                 }catch{db.Exec("ROLLBACK");throw;}
-                foreach(var key in current.Values.Where(a=>a.Category=="endpoint_protection").Select(a=>a.Key).ToArray())current.Remove(key);
+                foreach(var key in current.Values.Where(a=>a.Category==category).Select(a=>a.Key).ToArray())current.Remove(key);
                 Changed();return cutoff;
+            }
+        }
+        internal void DeleteProtectionAlert(string id){
+            lock(this)using(var db=Open()){
+                db.Exec("BEGIN IMMEDIATE");
+                try{
+                    var row=db.Rows("SELECT seq FROM alert_events WHERE id=? AND category IN ('data_integrity','endpoint_protection')",id).FirstOrDefault();
+                    if(row==null)throw new HttpError(404,"Protection alert unavailable.");
+                    db.Exec("DELETE FROM alert_search_index WHERE seq=?",row[0]);
+                    db.Exec("DELETE FROM alert_mail_queue WHERE alert_id=?",id);
+                    db.Exec("DELETE FROM alert_events WHERE id=?",id);
+                    db.Exec("COMMIT");
+                }catch{db.Exec("ROLLBACK");throw;}
+                var active=current.Values.FirstOrDefault(x=>x.Id==id);
+                if(active!=null)current.Remove(active.Key);
+                Changed();
             }
         }
         internal void Trim(string[] categories){
             lock(this)foreach(string cat in current.Values.Select(a=>a.Category).Except(categories).ToArray())Update(cat,new List<HealthAlert>());
         }
-        void Update(string cat,List<HealthAlert> signals){
+        void Update(string cat,List<HealthAlert> signals,Dictionary<string,object> endpointSample=null){
             lock(this){
                 var live=new HashSet<string>(signals.Select(a=>a.Key));
                 var closed=current.Values.Where(a=>a.Category==cat&&!live.Contains(a.Key)).ToList();
@@ -190,8 +207,16 @@ namespace LinkScope {
                     db.Exec("BEGIN IMMEDIATE");
                     try{
                         foreach(var a in closed){
-                            db.Exec("UPDATE alert_events SET resolved=1,ended=? WHERE id=?",now,a.Id);
-                            if(Policy.EmailEnabled&&Policy.EmailRecovery)AlertDelivery.Queue(db,a,true,now);
+                            string recovery=a.Key=="endpoint_protection/coverage"&&endpointSample!=null?EndpointCoverageRecovery(endpointSample,a.Since,now):null;
+                            string original=a.Message;
+                            try{
+                                if(recovery!=null){
+                                    a.Message=original+"\n"+recovery;
+                                    db.Exec("UPDATE alert_events SET resolved=1,ended=?,message=? WHERE id=?",now,a.Message,a.Id);
+                                    AlertSearch.Index(db,a);
+                                }else db.Exec("UPDATE alert_events SET resolved=1,ended=? WHERE id=?",now,a.Id);
+                                if(Policy.EmailEnabled&&Policy.EmailRecovery)AlertDelivery.Queue(db,a,true,now);
+                            }finally{a.Message=original;}
                         }
                         foreach(var a in refreshed){
                             db.Exec("UPDATE alert_events SET title=?,message=? WHERE id=?",a.Title,a.Message,a.Id);
@@ -214,14 +239,21 @@ namespace LinkScope {
         // Apply durable endpoint transitions independently of the bounded dashboard snapshot.
         // The cursor and central alerts are committed together; a crash can replay safely.
         internal void EndpointTransitions(string stream,List<object[]> events,Config cfg){
-            lock(this){var changed=new Dictionary<string,HealthAlert>();var opened=new List<HealthAlert>();var closed=new List<HealthAlert>();
+            lock(this){var changed=new Dictionary<string,HealthAlert>();var opened=new List<HealthAlert>();var closed=new List<HealthAlert>();bool completedChecks=false;
                 using(var db=Open()){
                     db.Exec("CREATE TABLE IF NOT EXISTS endpoint_delivery_cursor(stream TEXT PRIMARY KEY,seq INTEGER NOT NULL)");
                     db.Exec("BEGIN IMMEDIATE");try{
                         var saved=db.Rows("SELECT seq FROM endpoint_delivery_cursor WHERE stream=?",stream);long through=saved.Count==0?0:Convert.ToInt64(saved[0][0]);
                         foreach(var e in events){long seq=Convert.ToInt64(e[0]);if(seq<=through)continue;string key="endpoint_protection/"+(string)e[2];HealthAlert old;
                             if(!changed.TryGetValue(key,out old))current.TryGetValue(key,out old);
-                            long utc=Convert.ToInt64(e[1]);bool active=Convert.ToInt64(e[8])!=0;
+                            long utc=Convert.ToInt64(e[1]),transition=Convert.ToInt64(e[8]);
+                            if(transition==EndpointProtection.CompletedSignatureCheck){
+                                var check=Signal("endpoint_protection",(string)e[2],"info",EndpointProtection.SignatureCheckTitle,
+                                    (string)e[3]+" · "+(string)e[6]);
+                                check.Id=Guid.NewGuid().ToString("N");check.Since=utc;check.Ended=utc;check.Read=true;check.Resolved=true;
+                                Insert(db,check);completedChecks=true;through=seq;continue;
+                            }
+                            bool active=transition!=0;
                             bool consolidated=!active&&Equals(e[6],EndpointProtection.CoverageConsolidated);
                             if(consolidated){
                                 // Retire only old routine scan notices with this exact finding key.
@@ -232,13 +264,18 @@ namespace LinkScope {
                             if(old!=null){db.Exec("UPDATE alert_events SET resolved=1,ended=? WHERE id=?",utc,old.Id);if(!consolidated&&Policy.EmailEnabled&&Policy.EmailRecovery)AlertDelivery.Queue(db,old,true,utc);if(!consolidated)closed.Add(old);}
                             if(active){string message=(string)e[3]+" · "+(string)e[6]+(string.IsNullOrEmpty((string)e[7])?"":" · SHA-256: "+(string)e[7]);var alert=Signal("endpoint_protection",(string)e[2],(string)e[5],(string)e[4],message,stream+":"+seq);alert.Id=Guid.NewGuid().ToString("N");alert.Since=utc;Insert(db,alert);if(Policy.EmailEnabled)AlertDelivery.Queue(db,alert,false,utc);changed[key]=alert;opened.Add(alert);}else changed[key]=null;through=seq;
                         }
+                        if(completedChecks){
+                            const string expired="SELECT seq FROM alert_events WHERE category='endpoint_protection' AND alert_key LIKE 'endpoint_protection/signature-check-%' ORDER BY seq DESC LIMIT -1 OFFSET 1000";
+                            db.Exec("DELETE FROM alert_search_index WHERE seq IN ("+expired+")");
+                            db.Exec("DELETE FROM alert_events WHERE seq IN ("+expired+")");
+                        }
                         db.Exec("INSERT OR REPLACE INTO endpoint_delivery_cursor VALUES(?,?)",stream,through);db.Exec("COMMIT");
                     }catch{db.Exec("ROLLBACK");throw;}
                 }
                 foreach(var x in changed){if(x.Value==null)current.Remove(x.Key);else current[x.Key]=x.Value;}
                 foreach(var a in closed)AppJournal.Event(LogLevel.Info,"Endpoint","resolve",a.Title+" · "+a.Message);
                 foreach(var a in opened){var level=a.Severity=="critical"?LogLevel.Error:a.Severity=="warning"?LogLevel.Warning:LogLevel.Info;AppJournal.Event(level,"Endpoint",a.Title,a.Message);if(cfg.Endpoint.WriteEvents)try{System.Diagnostics.EventLog.WriteEntry("LinkScope",a.Title+" · "+a.Message,a.Severity=="critical"?System.Diagnostics.EventLogEntryType.Error:a.Severity=="warning"?System.Diagnostics.EventLogEntryType.Warning:System.Diagnostics.EventLogEntryType.Information,4201);}catch(Exception ex){AppJournal.Fault("Endpoint","event-log",ex);}}
-                if(changed.Count>0)Changed();
+                if(changed.Count>0||completedChecks)Changed();
             }
         }
         // The endpoint database is the source of truth for active findings. Keep
@@ -270,6 +307,19 @@ namespace LinkScope {
         internal static bool IsOwnEndpointEvent(string channel,string provider,string eventId){
             return string.Equals(channel,"Application",StringComparison.OrdinalIgnoreCase)&&(string.Equals(provider,"LinkScope",StringComparison.OrdinalIgnoreCase)||string.Equals(provider,"Unixfor LinkScope",StringComparison.OrdinalIgnoreCase))&&eventId=="4201";
         }
+        static string EndpointCoverageRecovery(Dictionary<string,object> sample,long since,long now){
+            if(S(sample,"status")!="ok"&&S(sample,"status")!="scanning")return null;
+            string path=S(sample,"lastScannedPath");
+            var activity=Rows(sample,"scanActivity").FirstOrDefault(row=>{
+                DateTimeOffset check;
+                string result=S(row,"result");
+                return !String.IsNullOrEmpty(path)&&String.Equals(path,S(row,"path"),StringComparison.OrdinalIgnoreCase)&&
+                    (result=="Clean"||result=="Clean snapshot"||result=="Infected"||result=="Heuristic"||result=="Quarantined")&&
+                    DateTimeOffset.TryParse(S(row,"utc"),out check)&&check.ToUnixTimeSeconds()>=since&&check.ToUnixTimeSeconds()<=now;
+            });
+            return activity==null?null:"Signature check observed during recovery: "+S(activity,"utc")+" · "+path+" · "+S(activity,"result")+
+                (String.IsNullOrEmpty(S(activity,"detail"))?"":" · "+S(activity,"detail"));
+        }
         internal void Sample(string cat,object result,Config cfg){
             var value=result as Dictionary<string,object>??Map(Config.Json().DeserializeObject(Config.Json().Serialize(result)));
             var list=new List<HealthAlert>();string status=S(value,"status");
@@ -278,7 +328,12 @@ namespace LinkScope {
                 status=="unavailable"?"Collection unavailable.":status=="partial"?"Partial collection.":"Collection completed.");
             AppJournal.Event(LogLevel.Debug,"Alerts","evaluate","Evaluated "+cat+" alert rules.");
             if(status=="warming_up")return;
-            if(status=="unavailable"||status=="partial")list.Add(Signal(cat,"coverage","warning",cat+" coverage is "+status,cat=="endpoint_protection"?"See Endpoint Protection: scan completion, queue, engine and protected-folder coverage diagnostics.":"Check the Windows provider, driver or access permissions."));
+            if(status=="unavailable"||status=="partial"){
+                var reasons=cat=="endpoint_protection"?Field(value,"coverageReasons") as IEnumerable:null;
+                string detail=reasons==null?"":String.Join("\n",reasons.Cast<object>().Select(Convert.ToString));
+                if(String.IsNullOrWhiteSpace(detail))detail=cat=="endpoint_protection"?"The endpoint worker did not report a specific coverage cause.":"Check the Windows provider, driver or access permissions.";
+                list.Add(Signal(cat,"coverage","warning",cat+" coverage is "+status,detail));
+            }
             if(S(value,"truncated")=="True")list.Add(Signal(cat,"limit","info",cat+" inventory limit reached",cat=="endpoint_protection"?"Dashboard snapshot is limited; durable incidents continue through the alert queue.":"The response contains the first 256 records."));
             if(cat=="endpoint_protection"){
                 // The endpoint worker publishes every durable finding transition, including ones
@@ -287,7 +342,7 @@ namespace LinkScope {
                     // A specific watcher warning already explains partial coverage. Keep the
                     // collection status and specific finding, not a second generic notification.
                     if((status=="partial"||status=="unavailable")&&(list.Any(x=>x.Severity=="warning"&&new[]{"Watcher coverage incomplete","File scan coverage incomplete","Scan incomplete","Engine unavailable","USN journal unavailable","USN journal coverage gap","Protected path unavailable","Real-time queue overflow","Signature database may be stale"}.Contains(x.Title))||status=="partial"&&S(value,"watcherCoverageInitializing")=="True"))list.RemoveAll(x=>x.Key==cat+"/coverage");
-                    Update(cat,list);}return;
+                    Update(cat,list,value);}return;
             }
             if(cat=="data_integrity"){
                 lock(this){

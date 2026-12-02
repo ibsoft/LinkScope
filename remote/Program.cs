@@ -10,7 +10,8 @@ namespace LinkScope.Remote {
         internal const string Source = "LinkScope Remote Management";
         [STAThread]
         static int Main(string[] args) {
-            if (args.Length == 1 && args[0] == "--managed-desktop") return AttendedDesktop.LaunchManaged();
+            if (args.Length == 1 && (args[0] == "--managed-desktop" || args[0] == "--start-desktop"))
+                return AttendedDesktop.LaunchManaged(args[0] == "--start-desktop");
             if (args.Length == 1 && args[0] == "--check-license") {
                 var status = Entitlements.Check();
                 Console.WriteLine("Caller-context check only (not service telemetry): " + status.Summary());

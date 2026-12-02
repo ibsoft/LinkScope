@@ -62,10 +62,25 @@ namespace LinkScope.Remote {
             IntPtr desk=OpenInputDesktop(0,false,1);if(desk==IntPtr.Zero)return false;
             try{var name=new System.Text.StringBuilder(128);int needed;return GetUserObjectInformationW(desk,2,name,name.Capacity*2,out needed)&&name.ToString()=="Default";}finally{CloseDesktop(desk);}
         }
-        internal static int LaunchManaged(){
-            if(!Environment.UserInteractive||Process.GetCurrentProcess().SessionId==0||!DesktopPolicy.EnabledForCurrentUser()||!DesktopPolicy.TrustedAgentFile())return 2;
+        static int StartupBlocked(bool manual,string message){
+            if(manual)MessageBox.Show(message,"LinkScope Desktop Sharing",MessageBoxButtons.OK,MessageBoxIcon.Information);
+            return 2;
+        }
+        internal static int LaunchManaged(bool manual){
+            if(!Environment.UserInteractive||Process.GetCurrentProcess().SessionId==0)return 2;
+            if(!DesktopPolicy.TrustedAgentFile())
+                return StartupBlocked(manual,"The installed Session Agent could not be verified. Use LinkScope Setup > Advanced / manual > Install desktop agent.");
+            var approved=DesktopPolicy.ReadAccount();
+            if(approved==null)
+                return StartupBlocked(manual,"Desktop access has not been approved. Open LinkScope Setup > Advanced / manual and choose Unattended desktop access.");
+            using(var identity=WindowsIdentity.GetCurrent())
+                if(!approved.Equals(identity.User))return StartupBlocked(manual,"Sign in to Windows with the account approved for LinkScope Desktop Sharing.");
+
             bool first;using(var mutex=new Mutex(true,"Local\\LinkScope.ManagedDesktop.v1",out first)){
-                if(!first)return 0;
+                if(!first){
+                    if(manual)MessageBox.Show("The Session Agent is already running. Look for its icon in the Windows notification area.","LinkScope Desktop Sharing",MessageBoxButtons.OK,MessageBoxIcon.Information);
+                    return 0;
+                }
                 try{
                     try{EnablePerMonitorDpi();PermitServiceVerification();}
                     catch(Exception ex){MessageBox.Show("The desktop agent could not start securely. "+ex.Message,"LinkScope desktop",MessageBoxButtons.OK,MessageBoxIcon.Error);return 2;}
@@ -142,6 +157,7 @@ namespace LinkScope.Remote {
         }
         void EndShare(string message){sharing=false;lock(gate){if(active!=null)try{active.Dispose();}catch{}if(inputPipe!=null)try{inputPipe.Dispose();}catch{} }invitation.Clear();start.Enabled=worker==null||!worker.IsAlive;stop.Enabled=managed;status.Text=managed&&!closing?"Waiting for authorized viewer":message;UpdateTray();}
         void Serve(SecurityIdentifier coreSid){
+            var encoder = new DesktopVideoEncoder();
             ulong lastSequence=0;byte[] owner=null;var limiter=Stopwatch.StartNew();long last=-1000;long lastViewer=0;
             try{while(sharing&&duration.ElapsedMilliseconds<maxDurationMs){
                 if(owner!=null&&duration.ElapsedMilliseconds-lastViewer>15000)break;
@@ -160,13 +176,15 @@ namespace LinkScope.Remote {
                             if(monitor>=Screen.AllScreens.Length)continue;
                             long wait=33-(limiter.ElapsedMilliseconds-last);if(wait>0)Thread.Sleep((int)wait);last=limiter.ElapsedMilliseconds;
                             if(!sharing||!ManagedAllowed()||!ActiveDesktop(sessionId))break;
-                            var frame=Capture(width,quality,monitor);if(!sharing||!ManagedAllowed()||!ActiveDesktop(sessionId)||duration.ElapsedMilliseconds>=maxDurationMs)break;
+                            byte codec=req[24]; int fps=req[26], budget=BitConverter.ToInt32(req,28);
+                            if(codec>2 || (codec!=0 && (fps<1 || fps>30 || budget<0 || budget>8000)))continue;
+                            var frame=Capture(width,quality,monitor,encoder,codec,fps,budget,req[25]==1,req[27]==1);if(!sharing||!ManagedAllowed()||!ActiveDesktop(sessionId)||duration.ElapsedMilliseconds>=maxDurationMs)break;
                             DesktopProtocol.Write(p,BitConverter.GetBytes(frame.Length));DesktopProtocol.Write(p,frame);DesktopProtocol.Write(p,DesktopProtocol.Mac(secret,"response",req,frame));p.Flush();
                         }catch(IOException){}catch(ObjectDisposedException){}catch(InvalidOperationException){}
                     }
                 }
                 lock(gate)active=null;
-            }}catch{}finally{sharing=false;lock(gate)active=null;if(secret!=null)Array.Clear(secret,0,secret.Length);try{BeginInvoke((Action)delegate{worker=null;EndShare("Sharing ended");});}catch{} }
+            }}catch{}finally{encoder.Dispose();sharing=false;lock(gate)active=null;if(secret!=null)Array.Clear(secret,0,secret.Length);try{BeginInvoke((Action)delegate{worker=null;EndShare("Sharing ended");});}catch{} }
         }
         // A separate local-only rendezvous hands the existing short-lived invitation to the
         // authenticated core service, never to the browser. The UI remains visible and revocable.
@@ -337,10 +355,12 @@ namespace LinkScope.Remote {
             if(inputs.Count>0)DispatchInput(inputs.ToArray());
             heldButtons.Clear();heldKeys.Clear();
         }
-        static new byte[] Capture(int width,int quality,int monitor){
+        static new byte[] Capture(int width,int quality,int monitor,DesktopVideoEncoder encoder,byte codec,int fps,int budget,bool restart,bool gpu){
+            var timing=Stopwatch.StartNew();
             var screens=Screen.AllScreens;if(monitor<0||monitor>=screens.Length)throw new IOException("Invalid monitor.");
             var bounds=screens[monitor].Bounds;if(bounds.Width<1||bounds.Height<1||(long)bounds.Width*bounds.Height>16000000)throw new IOException();
             int w=Math.Min(width,bounds.Width),h=Math.Max(1,(int)((long)bounds.Height*w/bounds.Width));if(h>1080){w=Math.Max(1,w*1080/h);h=1080;}
+            if(codec!=0 && w>=2 && h>=2){w-=w%2;h-=h%2;}
             using(var scaled=new Bitmap(w,h,PixelFormat.Format24bppRgb))using(var outg=Graphics.FromImage(scaled))using(var stream=new MemoryStream())using(var parms=new EncoderParameters(1)){
                 IntPtr screen=GetDC(IntPtr.Zero);if(screen==IntPtr.Zero)throw new Win32Exception(Marshal.GetLastWin32Error());
                 try{
@@ -348,8 +368,27 @@ namespace LinkScope.Remote {
                     try{if(SetStretchBltMode(target,3)==0||!StretchBlt(target,0,0,w,h,screen,bounds.Left,bounds.Top,bounds.Width,bounds.Height,0x00CC0020))throw new Win32Exception(Marshal.GetLastWin32Error(),"Desktop capture failed.");}
                     finally{outg.ReleaseHdc(target);}
                 }finally{if(ReleaseDC(IntPtr.Zero,screen)==0)throw new Win32Exception(Marshal.GetLastWin32Error(),"Could not release the desktop device context.");}
-                parms.Param[0]=new EncoderParameter(System.Drawing.Imaging.Encoder.Quality,(long)quality);scaled.Save(stream,JpegEncoder,parms);if(stream.Length>DesktopProtocol.MaxFrame)throw new IOException();return stream.ToArray();
+                long capture=timing.ElapsedMilliseconds;timing.Restart();
+                var video=encoder.Encode(scaled,codec,quality,fps,budget,monitor,restart,gpu,(int)capture);
+                if(video!=null)return video;
+                timing.Restart();
+                parms.Param[0]=new EncoderParameter(System.Drawing.Imaging.Encoder.Quality,(long)quality);scaled.Save(stream,JpegEncoder,parms);
+                long encode=timing.ElapsedMilliseconds;
+                if(stream.Length>DesktopProtocol.MaxFrame)throw new IOException();
+                return TimedJpeg(stream,(int)capture,(int)encode,encoder.FallbackReason);
             }
+        }
+        // JPEG APP15 metadata is optional. Older viewers skip the segment.
+        static byte[] TimedJpeg(MemoryStream stream,int capture,int encode,byte fallback){
+            int extra=fallback==0?16:17;
+            if(stream.Length+extra>DesktopProtocol.MaxFrame)return stream.ToArray();
+            var raw=stream.GetBuffer();var frame=new byte[(int)stream.Length+extra];
+            frame[0]=0xff;frame[1]=0xd8;frame[2]=0xff;frame[3]=0xef;frame[5]=(byte)(extra-2);
+            frame[6]=(byte)'L';frame[7]=(byte)'S';frame[8]=(byte)'T';frame[9]=(byte)(fallback==0?1:2);
+            Buffer.BlockCopy(BitConverter.GetBytes(capture),0,frame,10,4);
+            Buffer.BlockCopy(BitConverter.GetBytes(encode),0,frame,14,4);
+            if(fallback!=0)frame[18]=fallback;
+            Buffer.BlockCopy(raw,2,frame,extra+2,(int)stream.Length-2);return frame;
         }
     }
 }

@@ -43,7 +43,7 @@ namespace LinkScope {
         readonly object gate=new object();
         // The scanner owns the mutable counters. Readers see only immutable snapshots;
         // neither HTTP reads nor the live dashboard wait for the hashing lock.
-        sealed class ActivityFrame {internal readonly IntegritySettings Policy;internal readonly object Value;internal ActivityFrame(IntegritySettings policy,object value){Policy=policy;Value=value;}}
+        sealed class ActivityFrame {internal readonly IntegritySettings Policy;internal readonly object Value;internal readonly bool Completed;internal ActivityFrame(IntegritySettings policy,object value,bool completed){Policy=policy;Value=value;Completed=completed;}}
         sealed class ScanProgress {
             internal readonly string Id=Guid.NewGuid().ToString("N");
             internal readonly DateTime Started=DateTime.UtcNow;
@@ -69,7 +69,7 @@ namespace LinkScope {
                 scanStartedUtc=progress.Started.ToString("o"),updatedUtc=now.ToString("o"),
                 scanFinishedUtc=running?null:now.ToString("o"),nextScanUtc=running||progress.State=="cancelled"||progress.State=="disabled"?null:now.AddSeconds(policy.IntervalSeconds).ToString("o"),
                 filesHashed=progress.Files,excludedEntries=progress.Excluded,reportedErrors=progress.Errors,bytesRead=progress.BytesRead,
-                currentPath=running?progress.CurrentPath:"",elapsedMilliseconds=elapsed});
+                currentPath=running?progress.CurrentPath:"",elapsedMilliseconds=elapsed},progress.State=="completed");
         }
         const string Genesis="0000000000000000000000000000000000000000000000000000000000000000";
         static readonly StringComparer Ignore=StringComparer.OrdinalIgnoreCase;
@@ -84,6 +84,15 @@ namespace LinkScope {
         byte[] Key(){NoLinks(KeyPath);var key=ProtectedData.Unprotect(File.ReadAllBytes(KeyPath),null,DataProtectionScope.LocalMachine);if(key.Length!=32)throw new InvalidDataException("Invalid master key.");return key;}
         IntegrityState Load(byte[] key){NoLinks(StatePath);var s=Config.Json().Deserialize<IntegrityState>(File.ReadAllText(StatePath));if(s==null||s.Baseline==null||s.Chain==null||s.Chain.Count==0||!Equal(s.Chain[0].Root,Root(s.Baseline)))throw new InvalidDataException("Baseline authentication failed.");string prev=Genesis;long seq=0;foreach(var e in s.Chain){if(e.Sequence!=++seq||!Equal(e.Previous,prev)||!Equal(e.Mac,Mac(key,e)))throw new InvalidDataException("Hash chain authentication failed.");prev=e.Mac;}NoLinks(AnchorPath);var checkpoint=Config.Json().Deserialize<Checkpoint>(File.ReadAllText(AnchorPath));if(checkpoint==null||checkpoint.Sequence!=seq||!Equal(checkpoint.Mac,prev))throw new InvalidDataException("Integrity checkpoint mismatch: possible truncation or rollback.");return s;}
         void Append(IntegrityState s,byte[] key,string root,string policy){var last=s.Chain.LastOrDefault();var e=new IntegrityEntry{Sequence=last==null?1:last.Sequence+1,Utc=DateTime.UtcNow.ToString("o"),Previous=last==null?Genesis:last.Mac,Root=root,Policy=policy};e.Mac=Mac(key,e);s.Chain.Add(e);Config.Save(StatePath,s);Config.Save(AnchorPath,new Checkpoint{Sequence=e.Sequence,Mac=e.Mac});}
+        internal bool BaselineReady(IntegritySettings policy){var frame=activity;return frame!=null&&ReferenceEquals(frame.Policy,policy)&&frame.Completed;}
+        internal void Reset(){
+            if(!Monitor.TryEnter(gate))throw new HttpError(409,"An integrity scan is running. Retry after it finishes.");
+            try{
+                if(Directory.Exists(folder))NoLinks(folder);
+                foreach(var path in new[]{StatePath,AnchorPath,KeyPath})if(File.Exists(path)){NoLinks(path);File.Delete(path);}
+                activity=null;
+            }finally{Monitor.Exit(gate);}
+        }
         internal void Authorize(IntegritySettings old,IntegritySettings next){if(Policy(old)==Policy(next))return;if(!Monitor.TryEnter(gate))throw new InvalidDataException("An integrity scan is running. Retry the policy change when it finishes.");try{if(!File.Exists(KeyPath)&&!File.Exists(StatePath)&&!File.Exists(AnchorPath))return;byte[] key=Key();try{var s=Load(key);if(!Equal(s.Chain.Last().Policy,Policy(old)))throw new InvalidDataException("Integrity policy authentication failed. Investigate before changing settings.");Append(s,key,s.Chain.Last().Root,Policy(next));AppJournal.Event(LogLevel.Warning,"Integrity","policy","Authorized integrity policy change; trusted baseline preserved. Previous policy: "+Policy(old)+"; new policy: "+Policy(next));}finally{Array.Clear(key,0,key.Length);}}finally{Monitor.Exit(gate);}}
         static bool Excluded(string p,IntegritySettings c){return c.ExcludedPaths.Any(x=>Under(p,x))||c.ExcludedPatterns.Any(x=>Regex.IsMatch(Path.GetFileName(p),"^"+Regex.Escape(x).Replace(@"\*",".*").Replace(@"\?",".")+"$",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant,TimeSpan.FromMilliseconds(100)));}
         static bool InScope(string p,IntegritySettings c){return c.Paths.Any(x=>Ignore.Equals(x,p)||(Under(p,x)&&(c.Recursive||Ignore.Equals(Path.GetDirectoryName(p),x))))&&!Excluded(p,c);}

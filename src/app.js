@@ -5,41 +5,7 @@ const labels={endpoint_protection:"Endpoint Protection",data_integrity:'Data Int
 const label=s=>labels[s]||s.replace(/_/g,' ').replace(/^./,c=>c.toUpperCase());
 const element=(tag,text)=>{const e=document.createElement(tag);if(text!=null)e.textContent=text;return e;};
 // Shared, asynchronous confirmation dialog. Never invoke browser-native prompts.
-let activeConfirmation = false;
-function confirmAction(title, message, action, destructive = false) {
-    if (activeConfirmation) return Promise.resolve(false);
-    const dialog = element('dialog');
-    dialog.className = 'ls-confirm-dialog';
-    dialog.setAttribute('aria-labelledby', 'ls-confirm-title');
-    dialog.setAttribute('aria-describedby', 'ls-confirm-message');
-    const heading = element('h2', title); heading.id = 'ls-confirm-title';
-    const description = element('p', message); description.id = 'ls-confirm-message';
-    const footer = element('div'); footer.className = 'ls-confirm-actions';
-    const cancel = element('button', 'Cancel'); cancel.type = 'button'; cancel.className = 'secondary'; cancel.autofocus = true;
-    const accept = element('button', action); accept.type = 'button';
-    if (destructive) accept.className = 'ls-confirm-danger';
-    footer.append(cancel, accept); dialog.append(heading, description, footer);
-    const previous = document.activeElement;
-    return new Promise(resolve => {
-        let settled = false;
-        function finish(approved) {
-            if (settled) return;
-            settled = true; activeConfirmation = false;
-            if (dialog.open) dialog.close();
-            dialog.remove();
-            if (previous && previous.isConnected) previous.focus();
-            resolve(approved);
-        }
-        cancel.addEventListener('click', () => finish(false));
-        accept.addEventListener('click', () => finish(true));
-        dialog.addEventListener('cancel', event => { event.preventDefault(); finish(false); });
-        dialog.addEventListener('close', () => finish(false));
-        activeConfirmation = true;
-        document.body.append(dialog);
-        try { dialog.showModal(); cancel.focus(); }
-        catch (error) { finish(false); failure(error); }
-    });
-}
+const confirmAction=window.LinkScopeConfirm;
 let csrf='';
 async function request(url,data){
     const options={cache:'no-store',credentials:'same-origin',redirect:'error'};
@@ -58,12 +24,31 @@ async function request(url,data){
 }
 const notice=(text,severity='success')=>{byId('notice').textContent=text;if(text&&window.LinkScopeToast)window.LinkScopeToast.message(severity,severity==='error'?'Action failed':'LinkScope',text);};
 const failure=ex=>notice(ex.message||String(ex),'error');
+function findingDeleteButton(row){
+    const button=element('button',row?'Delete':'Clear all active findings');
+    button.type='button';button.className='secondary ep-finding-delete';
+    window.LinkScopeActionIcon(button,'delete',row?'Delete finding: '+(row.change||row.issue):'Clear all active findings');
+    button.onclick=async()=>{
+        const title=row?'Delete active finding?':'Clear all active endpoint findings?';
+        const scope=row?(row.change||row.issue)+' · '+row.path:'All active detections and coverage warnings, including those outside this page.';
+        if(!await confirmAction(title,scope+' Monitoring will recheck health. An ongoing problem can be reported again.',row?'Delete finding':'Clear all',true))return;
+        button.disabled=true;
+        try{
+            const result=await request('/ui/endpoint-findings-delete',{id:row?row.id:'ALL ACTIVE FINDINGS'});
+            notice(result.removed===0?'The selected findings were already clear.':result.removed+' active finding(s) cleared. Refreshing endpoint health.');
+            await renderHealth();
+        }catch(e){failure(e);}finally{button.disabled=false;}
+    };
+    return button;
+}
 function table(rows,key,alertRecords){
     const container=element('div');container.className='tablewrap';if(!rows.length){container.append(element('small','No records in this sample.'));return container;}
     const keys=[...new Set(rows.flatMap(row=>Object.keys(row)))];const t=element('table'),head=t.createTHead().insertRow(),body=t.createTBody();
     const endpointHeaders={utc:'Timestamp',firstUtc:'First detected',lastUtc:'Last detected',durationMs:'Duration (ms)',actualHash:'Actual SHA-256',expectedHash:'Expected SHA-256',result:'Result',path:'File / path',source:'Scan type',severity:'Severity',detail:'Details',status:'Status',hash:'SHA-256',change:'Detection',review:'Review / actions'};
     keys.forEach(k=>head.append(element('th',page==='endpoint'?(endpointHeaders[k]||k):k)));
-    for(const row of rows){const tr=body.insertRow();for(const k of keys){const v=row[k];const cell=tr.insertCell(),stamp=page==='endpoint'&&/^(utc|.*Utc)$/.test(k)&&typeof v==='string'&&Number.isFinite(Date.parse(v)),text=v==null?'—':stamp?new Date(v).toLocaleString():typeof v==='object'?JSON.stringify(v):String(v);if(stamp)cell.title=v;const kind=(page==='system'||page==='integrity'||page==='endpoint')?healthCellKind(key,k,v):null;if(kind)cell.append(healthBadge(text,kind));else cell.textContent=text;}if(alertRecords){const a=alertRecords[body.rows.length-1];if(a&&page==='endpoint'&&key==='endpoint active alert diagnostics'){endpointAlertActions(tr.cells[tr.cells.length-1],a,tr);}else if(a&&window.LinkScopeToast?.attachAlertRow){window.LinkScopeToast.attachAlertRow(tr,a,tr.cells[1]||tr.cells[0]);}}}
+    const findingActions=page==='endpoint'&&csrf&&['endpoint_protection','endpoint behavioral findings','endpoint scan coverage'].includes(key)&&rows.every(row=>row.id);
+    if(findingActions){const th=element('th','Actions');th.className='ep-finding-action';head.append(th);}
+    for(const row of rows){const tr=body.insertRow();for(const k of keys){const v=row[k];const cell=tr.insertCell(),stamp=page==='endpoint'&&/^(utc|.*Utc)$/.test(k)&&typeof v==='string'&&Number.isFinite(Date.parse(v)),text=v==null?'—':stamp?new Date(v).toLocaleString():typeof v==='object'?JSON.stringify(v):String(v);if(stamp)cell.title=v;const kind=(page==='system'||page==='integrity'||page==='endpoint')?healthCellKind(key,k,v):null;if(kind)cell.append(healthBadge(text,kind));else cell.textContent=text;}if(findingActions){const cell=tr.insertCell();cell.className="ep-finding-action";cell.append(findingDeleteButton(row));}if(alertRecords){const a=alertRecords[body.rows.length-1];if(a&&page==='endpoint'&&key==='endpoint active alert diagnostics'){endpointAlertActions(tr.cells[tr.cells.length-1],a,tr);}else if(a&&window.LinkScopeToast?.attachAlertRow){window.LinkScopeToast.attachAlertRow(tr,a,tr.cells[1]||tr.cells[0]);}}}
     container.append(t);LinkScopePages.attach(t,key,label(key),false,page==='system'||page==='integrity'||page==='endpoint');return container;
 }
 function checkboxList(id,options,selected){
@@ -345,6 +330,150 @@ function addResponseSuggestion(selectId,fieldId){
     updateResponseSuggestions();
 }
 function readEndpoint(){const e={SignatureScheduleFrequency:byId('EndpointSignatureScheduleFrequency').value,SignatureScheduleTime:byId('EndpointSignatureScheduleTime').value,SignatureScheduleWeekday:Number(byId('EndpointSignatureScheduleWeekday').value),SignatureScheduleMonthDay:Number(byId('EndpointSignatureScheduleMonthDay').value),Mode:byId('EndpointMode').value,TrustedEnginePath:byId('EndpointTrustedEnginePath').value.trim(),TrustedEngineSha256:byId('EndpointTrustedEngineSha256').value.trim().toLowerCase()};for(const k of endpointFlags)e[k]=byId('Endpoint'+k).checked;for(const [k,id] of Object.entries(endpointNumbers))e[k]=Number(byId(id).value);for(const k of endpointArrays)e[k]=integrityLines('Endpoint'+k);return e;}
+function integrityWizardSeenKey(session){return 'ls.integrity.setup.v1.'+session.username;}
+function shouldOfferIntegrityWizard(policy,session){
+    if(policy.Enabled||policy.Paths?.length)return false;
+    try{return !localStorage.getItem(integrityWizardSeenKey(session));}catch{return true;}
+}
+function setupIntegrityWizard(session){
+    const section=byId('integrity-settings'),launch=byId('integrity-wizard-launch');
+    launch.hidden=false;
+    const markSeen=()=>{try{localStorage.setItem(integrityWizardSeenKey(session),'1');}catch{}};
+    function open(){
+        if(document.getElementById('integrity-wizard'))return;
+        markSeen();section.open=true;
+        const previous=document.activeElement,policy=readIntegrity(),dialog=element('dialog');
+        dialog.id='integrity-wizard';dialog.className='ls-confirm-dialog integrity-wizard';
+        dialog.setAttribute('aria-labelledby','integrity-wizard-title');
+        const progress=element('small'),heading=element('h2'),content=element('div'),error=element('p'),footer=element('div');
+        heading.id='integrity-wizard-title';heading.tabIndex=-1;error.setAttribute('role','alert');footer.className='ls-confirm-actions';
+        const panels=[],titles=['Which files should LinkScope monitor?','How should LinkScope scan them?','What should LinkScope skip?','Ready to save your monitoring policy?'];
+        function panel(){const p=element('div');panels.push(p);content.append(p);return p;}
+        function field(parent,label,node){const wrap=element('label');wrap.append(element('span',label),node);parent.append(wrap);return node;}
+        function btn(label,fn){const b=element('button',label);b.type='button';b.onclick=fn;return b;}
+        function area(parent,label,value){const n=element('textarea');n.rows=3;n.value=value.join('\n');return field(parent,label,n);}
+        function check(parent,label,value){const n=element('input');n.type='checkbox';n.checked=value;const l=element('label');l.className='wizard-check';l.append(n,document.createTextNode(label));parent.append(l);return n;}
+        const scope=panel();scope.append(element('p','Choose trusted local files or folders. The first complete scan records their contents as the baseline.'));
+        const paths=area(scope,'Monitored paths (one per line)',policy.Paths);paths.placeholder='C:\\Applications\\MyApp';
+        scope.append(btn('Add IIS web root',()=>{const entries=lines(paths);if(!entries.some(p=>p.toLowerCase()==='c:\\inetpub\\wwwroot'))entries.push('C:\\inetpub\\wwwroot');paths.value=entries.join('\n');paths.focus();}));
+        const scanning=panel(),recursive=check(scanning,'Include subfolders',policy.Recursive),interval=element('input');interval.type='number';interval.min='30';interval.max='86400';interval.value=policy.IntervalSeconds;field(scanning,'Seconds between scans (30–86400)',interval);
+        const events=check(scanning,'Write integrity alerts to the Windows Event Log',policy.WriteEvents);
+        const exclusions=panel();exclusions.append(element('p','Leave these empty to check everything in the selected paths.'));
+        const folders=area(exclusions,'Excluded files or folders (one path per line)',policy.ExcludedPaths),patterns=area(exclusions,'Excluded filename patterns (one per line, for example *.log)',policy.ExcludedPatterns);
+        const review=panel(),summary=element('pre');review.append(summary);
+        const reason=element('input');reason.maxLength=300;reason.value=byId('IntegrityReason').value||'Configure monitoring with the Data Integrity setup wizard';field(review,'Reason for the policy change',reason);
+        const enable=check(review,'Enable Data Integrity monitoring',true);
+        const cancel=btn('Cancel',()=>dialog.close()),back=btn('Back',()=>show(step-1)),next=btn('Next',advance);
+        cancel.className=back.className='secondary';footer.append(cancel,back,next);dialog.append(progress,heading,content,error,footer);
+        let step=0;
+        function lines(n){return n.value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);}
+        function validPaths(values){return values.length<=128&&values.every(x=>/^[a-z]:\\/i.test(x)&&!/[?*:\x00-\x1f]/.test(x.slice(2))&&x.length<=240);}
+        function show(i){
+            step=i;progress.textContent='Step '+(i+1)+' of '+panels.length;heading.textContent=titles[i];error.textContent='';
+            panels.forEach((p,k)=>p.hidden=k!==i);back.hidden=i===0;next.textContent=i===3?(formDirty?'Apply to settings draft':'Save settings'):'Next';
+            if(i===3)summary.textContent=[...lines(paths),'','Scan every '+interval.value+' seconds'+(recursive.checked?', including subfolders':', top level only'), 'Windows Event Log: '+(events.checked?'on':'off'),'Excluded paths: '+(lines(folders).join(', ')||'none'),'Excluded patterns: '+(lines(patterns).join(', ')||'none')].join('\n');
+            heading.focus();
+        }
+        function advance(){
+            if(step===0&&(!lines(paths).length||!validPaths(lines(paths)))){error.textContent='Enter at least one absolute local path, such as C:\\Sites. Use one path per line.';paths.focus();return;}
+            if(step===1&&(!Number.isInteger(interval.valueAsNumber)||!interval.checkValidity())){error.textContent='Enter a whole number between 30 and 86400 seconds.';interval.focus();return;}
+            if(step===2&&(!validPaths(lines(folders))||lines(patterns).length>128||lines(patterns).some(x=>x.length>128||/[\\/:]/.test(x)))){error.textContent='Use absolute local paths for exclusions and filename-only patterns such as *.log.';return;}
+            if(step<3){show(step+1);return;}
+            if(reason.value.trim().length<5){error.textContent='Enter a reason of at least five characters.';reason.focus();return;}
+            const dirty=formDirty;
+            fillIntegrity({Integrity:{Enabled:enable.checked,Recursive:recursive.checked,WriteEvents:events.checked,Paths:lines(paths),IntervalSeconds:interval.valueAsNumber,ExcludedPaths:lines(folders),ExcludedPatterns:lines(patterns)}});
+            byId('IntegrityReason').value=reason.value.trim();formDirty=true;dialog.close();
+            if(dirty)notice('Wizard choices applied. Use Save settings to save your pending changes.');
+            else byId('configForm').requestSubmit();
+        }
+        dialog.addEventListener('close',()=>{dialog.remove();if(previous?.isConnected)previous.focus();},{once:true});
+        document.body.append(dialog);dialog.showModal();show(0);
+    }
+    launch.onclick=open;
+    const offer=()=>{if(section.open&&shouldOfferIntegrityWizard(config.Integrity,session))open();};
+    section.addEventListener('toggle',offer);
+    if(location.hash==='#integrity-wizard'){history.replaceState(null,'','#integrity-settings');open();}else offer();
+}
+function endpointWizardKey(session){return 'ls.endpoint.setup.v1.'+session.username;}
+function offerEndpointWizard(policy,session){
+    if(policy.Enabled)return false;
+    try{return !localStorage.getItem(endpointWizardKey(session));}catch{return true;}
+}
+function setupEndpointWizard(session){
+    const section=byId('endpoint-settings'),launch=byId('endpoint-wizard-launch');
+    launch.hidden=false;
+    function open(){
+        if(byId('endpoint-setup-dialog'))return;
+        try{localStorage.setItem(endpointWizardKey(session),'1');}catch{}
+        section.open=true;
+        const dialog=element('dialog');dialog.id='endpoint-setup-dialog';dialog.className='ls-confirm-dialog integrity-wizard';
+        const title=element('h2'),progress=element('small'),content=element('div'),error=element('p'),footer=element('div');
+        title.id='endpoint-setup-title';title.tabIndex=-1;dialog.setAttribute('aria-labelledby',title.id);error.setAttribute('role','alert');footer.className='ls-confirm-actions';
+        const titles=[],panels=[],fields=new Map();
+        function panel(question){titles.push(question);const node=element('div');panels.push(node);content.append(node);return node;}
+        function field(parent,id,label){
+            const source=byId('Endpoint'+id),input=source.cloneNode(true),wrap=element('label');
+            for(const attr of ['id','name','aria-describedby','aria-labelledby','form'])input.removeAttribute(attr);
+            input.value=source.value;input.checked=source.checked;fields.set(source,input);
+            if(input.type==='checkbox'){wrap.className='wizard-check';wrap.append(input,document.createTextNode(label));}
+            else wrap.append(element('span',label),input);
+            parent.append(wrap);return input;
+        }
+        const scope=panel('Which folders should Endpoint Protection scan?');
+        scope.append(element('p','Enter local folders, one per line. LinkScope uses ClamAV to check their files.'));
+        const paths=field(scope,'Paths','Protected folders');
+        const scan=panel('When should files be checked?');
+        const realtime=field(scan,'RealTime','Check files when they change');
+        const interval=field(scan,'Interval','Seconds between scheduled scans');
+        field(scan,'ExcludedPaths','Folders to exclude (optional)');
+        field(scan,'ExcludedPatterns','Filename patterns to exclude (optional)');
+        const response=panel('How should LinkScope respond to detections?');
+        const mode=field(response,'Mode','Response mode');
+        const limits=element('div');response.append(limits);
+        const roots=field(limits,'ResponsePaths','Folders where automatic response is authorized');
+        const engine=field(limits,'TrustedEnginePath','Trusted ClamD executable path');
+        const hash=field(limits,'TrustedEngineSha256','Verified SHA-256 of that executable');
+        const contain=element('div');limits.append(contain);
+        field(contain,'ContainmentExecutables','Executables eligible for containment');
+        function updateMode(){limits.hidden=mode.value==='monitor';contain.hidden=mode.value!=='contain';}
+        mode.onchange=updateMode;updateMode();
+        const review=panel('Enable Endpoint Protection with these settings?');
+        const summary=element('pre');review.append(summary);
+        const enabled=field(review,'Enabled','Enable Endpoint Protection');enabled.checked=true;
+        function button(label,fn){const b=element('button',label);b.type='button';b.onclick=fn;return b;}
+        let step=0;
+        const back=button('Back',()=>show(step-1)),cancel=button('Cancel',()=>dialog.close()),next=button('Next',advance);
+        back.className=cancel.className='secondary';footer.append(cancel,back,next);dialog.append(progress,title,content,error,footer);
+        function show(index){
+            step=index;panels.forEach((p,i)=>p.hidden=i!==step);title.textContent=titles[index];progress.textContent='Step '+(index+1)+' of '+titles.length;
+            back.hidden=!index;error.textContent='';next.textContent=index===3?(formDirty?'Apply to settings draft':'Save settings'):'Next';
+            if(index===3)summary.textContent=[paths.value.trim(),'','Scheduled scan every '+interval.value+' seconds','Real-time scanning: '+(realtime.checked?'on':'off'),'Response: '+mode.selectedOptions[0].textContent,...(mode.value==='monitor'?[]:['Authorized response folders:',roots.value.trim()])].join('\n');
+            title.focus();
+        }
+        function invalid(input,message){error.textContent=message;input.focus();}
+        function advance(){
+            if(step===0&&(!paths.value.trim()||paths.value.trim().split(/\r?\n/).some(x=>x.trim()&&!/^[a-z]:\\/i.test(x.trim()))))return invalid(paths,'Enter an absolute local folder such as C:\\Sites.');
+            if(step===1&&!interval.checkValidity())return invalid(interval,interval.validationMessage);
+            if(step===2&&mode.value!=='monitor'){
+                if(!roots.value.trim())return invalid(roots,'Enter the folders where automatic response is authorized.');
+                if(!engine.value.trim())return invalid(engine,'Enter the trusted ClamD executable path.');
+                if(!/^[a-f0-9]{64}$/i.test(hash.value.trim()))return invalid(hash,'Enter the verified 64-character SHA-256 for ClamD.');
+            }
+            if(step<3){show(step+1);return;}
+            const dirty=formDirty;
+            for(const [source,input] of fields){if(source.type==='checkbox')source.checked=input.checked;else source.value=input.value;}
+            formDirty=true;dialog.close();
+            if(dirty)notice('Endpoint wizard choices applied. Save settings to apply your pending changes.');
+            else byId('configForm').requestSubmit();
+        }
+        dialog.addEventListener('close',()=>{dialog.remove();launch.focus();},{once:true});
+        document.body.append(dialog);dialog.showModal();show(0);
+    }
+    launch.onclick=open;
+    const offer=()=>{if(section.open&&offerEndpointWizard(config.Endpoint,session))open();};
+    section.addEventListener('toggle',offer);
+    if(location.hash==='#endpoint-wizard'){history.replaceState(null,'','#endpoint-settings');open();}else offer();
+}
 function fillIntegrity(c){const i=c.Integrity;byId('IntegrityEnabled').checked=i.Enabled;byId('IntegrityInterval').value=i.IntervalSeconds;byId('IntegrityRecursive').checked=i.Recursive;byId('IntegrityWriteEvents').checked=i.WriteEvents;for(const key of ['Paths','ExcludedPaths','ExcludedPatterns'])byId('Integrity'+key).value=(i[key]||[]).join('\n');byId('IntegrityReason').value='';}
 async function loadSettings(){
     const model=await request('/ui/settings');config=model.config;fillIntegrity(config);fillEndpoint(config);loadResponseSuggestions(model);fillTelemetryExport(model);fillSiem(model);showRestart(model);formDirty=false;fillDelivery(model);fillLogs(model);fillAi(model);fillDatabaseMaintenance(model);
@@ -658,16 +787,33 @@ function endpointJump(target){
     if(!target||page!=='endpoint')return;
     const owner=target.closest('[data-endpoint-view]');if(owner){const views=owner.dataset.endpointView.split(' ');if(!views.includes(epView))selectEndpointView(views[0],false);}
 }
+function showEndpointFindings(){
+    selectEndpointView('evidence');
+    const heading=byId('ep-active-evidence');
+    if(heading){heading.tabIndex=-1;heading.focus();heading.scrollIntoView({block:'start'});}
+}
+function showEndpointReasons(){
+    const dialog=element('dialog');dialog.className='ls-confirm-dialog';
+    const title=element('h2','Why this status?');title.id='ep-status-dialog-title';
+    dialog.setAttribute('aria-labelledby',title.id);
+    const reasons=byId('ep-attention').cloneNode(true);reasons.removeAttribute('id');reasons.removeAttribute('tabindex');
+    const actions=element('div');actions.className='ls-confirm-actions';
+    const findings=element('button','View active findings'),close=element('button','Close');
+    findings.type=close.type='button';close.className='secondary';
+    let jump=false;findings.onclick=()=>{jump=true;dialog.close();};close.onclick=()=>dialog.close();
+    dialog.addEventListener('close',()=>{dialog.remove();if(jump)showEndpointFindings();else byId('ep-status-reasons').focus();},{once:true});
+    actions.append(close,findings);dialog.append(title,reasons,actions);document.body.append(dialog);dialog.showModal();close.focus();
+}
 function setupEndpointWorkspace(){
-    const nav=byId('endpoint-views');if(!nav)return;setupContainmentTests();const webEvidence=byId('ep-web-evidence');if(webEvidence)webEvidence.onclick=()=>{selectEndpointView('evidence');const d=byId('endpoint-alert-diagnostics');if(d)d.open=true;};
+    const nav=byId('endpoint-views');if(!nav)return;setupContainmentTests();const webEvidence=byId('ep-web-evidence');if(webEvidence)webEvidence.onclick=showEndpointFindings;
     const review=byId('endpoint-alert-diagnostics');if(review){
         review.addEventListener('pointerdown',e=>{if(e.target.closest('button,input,select,summary'))endpointReviewPointer=true;});
         const release=()=>{if(endpointReviewPointer){endpointReviewPointer=false;setTimeout(()=>renderEndpointAlertReview(),0);}};
         window.addEventListener('pointerup',release);window.addEventListener('pointercancel',release);window.addEventListener('blur',release);
     }
     nav.addEventListener('click',e=>{const b=e.target.closest('[data-ep-tab]');if(b)selectEndpointView(b.dataset.epTab);});
-    for(const id of ['ep-overview','ep-web-protection'])byId(id)?.addEventListener('click',e=>{const b=e.target.closest('[data-ep-go]');if(b)selectEndpointView(b.dataset.epGo);});
-    byId('ep-status-reasons').addEventListener('click',()=>{const panel=byId('ep-attention');panel.focus();panel.scrollIntoView({block:'nearest'});});
+    for(const id of ['ep-overview','ep-web-protection'])byId(id)?.addEventListener('click',e=>{const b=e.target.closest('[data-ep-go]');if(b){if(b.dataset.epGo==='evidence')showEndpointFindings();else selectEndpointView(b.dataset.epGo);}});
+    byId('ep-status-reasons').addEventListener('click',showEndpointReasons);
     if(location.hash.startsWith('#view-'))selectEndpointView(location.hash.slice(6),false);else if(location.hash==='#endpoint-alert-diagnostics'){selectEndpointView('evidence',false);byId('endpoint-alert-diagnostics').open=true;}else applyEndpointView();
 }
 function epTestCards(target,rows){
@@ -1015,8 +1161,15 @@ let endpointAck=null,endpointAckEpoch=0,endpointAckBusy=false,endpointScanBusy=f
 const endpointRetryTitles=new Set(['USN journal coverage gap','USN journal unavailable','Watcher coverage incomplete','Real-time queue overflow','Scan incomplete','File scan coverage incomplete','File scan error','File scan limited','Engine scan incomplete','Protected path unavailable','Scan traversal limit reached','endpoint_protection coverage is partial','endpoint_protection coverage is unavailable']);
 const endpointAlertActionsBusy=new Set();
 const endpointAlertReviewNotes=new Map(),endpointConfirmedReads=new Set();
+document.addEventListener('ls-alert-deleted',event=>{
+    if(page!=='endpoint')return;
+    endpointReviewPointer=false;
+    renderEndpointAlertReview(endpointReviewRecords.filter(a=>a.id!==event.detail));
+    renderHealth().catch(failure);
+});
 let endpointReviewRecords=[],endpointReviewKey='',endpointReviewPointer=false,endpointHealthIssued=0,endpointHealthApplied=0;
 function endpointAlertFeedback(message,state='info'){
+    if(state==='success'||state==='error')notice(message,state);
     const node=byId('endpoint-alert-action-status');if(node){node.textContent=message;node.dataset.state=state;}
 }
 function endpointReviewMessage(e){return e?.name==='AbortError'?'Request timed out. Its outcome is unknown; check the current alert status before retrying.':e?.message||String(e);}
@@ -1038,12 +1191,12 @@ function endpointAlertActions(cell,a,tr){
             const reading=action==='read',quarantining=action==='quarantine',original=b.textContent;
             if(reading){endpointAckEpoch++;endpointAckBusy=true;}endpointAckControls();
             const actionButtons=[...byId('endpoint-alert-review-rows').querySelectorAll('button[data-ep-alert-action]')];actionButtons.forEach(button=>button.disabled=true);
-            b.textContent=reading?'Acknowledging…':'Preparing…';
+            if(!reading)b.textContent='Preparing…';
             let submitted=false,accepted=false;
             try{
                 if(quarantining&&!(await confirmAction('Quarantine suspicious web script?',a.message+'\nThis removes the original file if verified and may disrupt the application. Sealed evidence is retained. This is not a confirmed malware verdict.','Quarantine',true)))return;
                 if(!reading&&!quarantining&&!(await confirmAction('Retry coverage verification?','Request verification of the configured protected directories. If a baseline is running, a follow-up may be scheduled. No findings, counters, policies or evidence are reset.','Retry verification')))return;
-                submitted=true;b.textContent=reading?'Acknowledging…':'Requesting…';endpointAlertFeedback(reading?'Saving acknowledgement…':quarantining?'Verifying and sealing the selected script…':'Requesting protected-directory verification…');
+                submitted=true;if(!reading)b.textContent='Requesting…';endpointAlertFeedback(reading?'Saving acknowledgement…':quarantining?'Verifying and sealing the selected script…':'Requesting protected-directory verification…');
                 if(reading){
                     const ack=await request('/ui/endpoint-alert-read',{id:a.id});
                     if(!ack||typeof ack.unread!=='number'||typeof ack.activeUnread!=='number')throw new Error('Acknowledgement response was incomplete. Refresh to verify the result.');
@@ -1068,13 +1221,17 @@ function endpointAlertActions(cell,a,tr){
             }catch(e){const message=endpointReviewMessage(e);endpointAlertReviewNotes.set(a.id,{state:'error',text:message});endpointAlertFeedback(message,'error');}
             finally{
                 endpointAlertActionsBusy.delete(a.id);if(reading){endpointAckBusy=false;endpointAckEpoch++;}endpointAckControls();
-                actionButtons.forEach(button=>button.disabled=false);b.textContent=original;
+                actionButtons.forEach(button=>button.disabled=false);if(!reading)b.textContent=original;
                 if(submitted){endpointReviewKey='';renderEndpointAlertReview();}
             }
             if(accepted){try{await renderHealth();}catch(e){endpointAlertFeedback('Action accepted, but telemetry refresh failed: '+endpointReviewMessage(e),'error');}}
         };
+        if(action==='read')window.LinkScopeActionIcon(b,'read','Acknowledge alert: '+a.title);
         group.append(b);
     };
+    const remove=element('button','Delete');remove.type='button';remove.className='ep-alert-action-button ls-delete-alert';
+    remove.onclick=async event=>{event.stopPropagation();remove.disabled=true;try{await window.LinkScopeToast.deleteAlert(a);}finally{remove.disabled=false;}};
+    window.LinkScopeActionIcon(remove,'delete','Delete alert: '+a.title);group.append(remove);
     if(a.read===false)add('Acknowledge','read');
     if(a.title==='Suspicious web script'&&a.severity==='warning'&&endpointLastSample?.result?.webProtection?.manualQuarantineEnabled===true&&/ · SHA-256: [a-f0-9]{64}$/.test(a.message||''))add('Quarantine','quarantine');
     if(a.severity==='warning'&&endpointRetryTitles.has(a.title))add('Retry verification','retry');
@@ -1083,7 +1240,7 @@ function endpointAlertActions(cell,a,tr){
 function renderEndpointAlertReview(records){
     const panel=byId('endpoint-alert-diagnostics'),body=byId('endpoint-alert-review-rows');if(!panel||!body)return;
     if(records!==undefined){
-        endpointReviewRecords=records.filter(a=>!a.resolved&&a.category==='endpoint_protection'&&['critical','error','warning'].includes(String(a.severity||'').toLowerCase()));
+        endpointReviewRecords=records.filter(a=>!a.resolved&&a.category==='endpoint_protection');
         const ids=new Set(endpointReviewRecords.map(a=>a.id));
         for(const a of endpointReviewRecords)if(a.read===true)endpointConfirmedReads.delete(a.id);
         for(const id of endpointAlertReviewNotes.keys())if(!ids.has(id))endpointAlertReviewNotes.delete(id);
@@ -1095,14 +1252,14 @@ function renderEndpointAlertReview(records){
     const focused=document.activeElement,focusId=focused?.dataset?.epAlertId,focusAction=focused?.dataset?.epAlertAction;
     const search=focused?.dataset?.healthSearch,selection=search?[focused.selectionStart,focused.selectionEnd]:null;
     endpointReviewKey=key;byId('endpoint-alert-review-title').textContent='Active alert diagnostics ('+items.length+')';
-    body.replaceChildren(items.length?table(items.map(a=>({severity:a.severity,change:a.title,detail:a.message,review:a.read===true?'Acknowledged':a.read===false?'Unread':'Review status unavailable'})),'endpoint active alert diagnostics',items):element('p','No active warning, error or critical alerts reported.'));
+    body.replaceChildren(items.length?table(items.map(a=>({severity:a.severity,change:a.title,review:a.read===true?'Acknowledged':a.read===false?'Unread':'Review status unavailable'})),'endpoint active alert diagnostics',items):element('p','No active endpoint alerts.'));
     if(focusId){const buttons=[...body.querySelectorAll('button[data-ep-alert-id]')];const next=buttons.find(b=>b.dataset.epAlertId===focusId&&b.dataset.epAlertAction===focusAction)||buttons.find(b=>b.dataset.epAlertId===focusId);if(next&&!next.closest('[hidden]'))next.focus({preventScroll:true});}
     else if(search){const next=[...body.querySelectorAll('[data-health-search]')].find(x=>x.dataset.healthSearch===search);if(next){next.focus({preventScroll:true});if(selection&&selection[0]!=null)next.setSelectionRange(...selection);}}
 }
 function endpointAckControls(){
     const b=byId('endpoint-ack-previous');if(!b)return;
     b.disabled=!csrf||endpointAckBusy||endpointAlertActionsBusy.size>0||!endpointAck||!endpointAck.unread;
-    b.textContent=endpointAckBusy?'Acknowledging…':'Acknowledge previous alerts'+(endpointAck?.unread?' ('+endpointAck.unread+')':'');
+    window.LinkScopeActionIcon(b,'read',endpointAckBusy?'Acknowledging…':'Acknowledge previous alerts'+(endpointAck?.unread?' ('+endpointAck.unread+')':''));
     byId('endpoint-ack-count').textContent=endpointAck?endpointAck.unread+' unread endpoint alerts · '+endpointAck.activeUnread+' active unread':'Acknowledgement status unavailable';
 }
 // Monitoring-provider health is distinct from file signature coverage. Never infer
@@ -1259,6 +1416,20 @@ function quarantineSelectionState(){
     byId('quarantine-selection').textContent=quarantineSelected.size+' selected'+(quarantineSelected.size===quarantineLimit?' (maximum per operation)':'');
     for(const box of byId('quarantine-rows').querySelectorAll('input[type=checkbox]')){box.checked=quarantineSelected.has(box.dataset.evidence);box.disabled=!csrf||quarantineBusy||!quarantineAvailable||box.dataset.eligible!=='true'||(!box.checked&&quarantineSelected.size>=quarantineLimit);}
 }
+let quarantineAllowlist=[];
+function allowanceButton(item,add){
+    const button=element('button',add?'Allow this file':'Remove exception');button.type='button';button.className='secondary';
+    if(!add)window.LinkScopeActionIcon(button,'delete','Remove exception for '+item.path);
+    button.onclick=async()=>{
+        if(quarantineBusy)return;
+        if(!await confirmAction(add?'Allow this file at its original path?':'Remove this exception?',item.path+'\nSHA-256: '+item.sha256+'\n'+(add?'Future matching detections will skip automatic quarantine. The current copy stays sealed.':'Automatic quarantine will apply again to future matching detections.'),add?'Add exception':'Remove exception',true))return;
+        if(quarantineBusy)return;
+        quarantineBusy=true;button.disabled=true;
+        try{await request('/ui/endpoint-quarantine-allowlist',{id:item.id,action:add?'add':'remove'});notice(add?'File added to the quarantine allowlist.':'Quarantine exception removed.');}
+        catch(e){failure(e);}finally{quarantineBusy=false;button.disabled=false;await refreshQuarantine(true);}
+    };
+    return button;
+}
 function renderQuarantine(){
     const {rows,pages,matches}=quarantinePageRows(),body=byId('quarantine-rows');body.replaceChildren();
     for(const r of rows){
@@ -1269,9 +1440,18 @@ function renderQuarantine(){
         const evidence=row.insertCell(),hash=element('code',r.sha256||'—');hash.className='quarantine-hash';evidence.append(hash,element('small',r.id||'—'));
         row.insertCell().textContent=Number.isFinite(r.sealedBytes)?(r.sealedBytes/1024).toLocaleString(undefined,{maximumFractionDigits:1})+' KiB':'—';
         const state=r.state==='quarantined'?'Quarantined':r.state==='purge_pending'?'Deletion pending':r.state==='evidence_saved'?'Incomplete evidence':'Review required';
-        row.insertCell().append(healthBadge(state,r.state==='quarantined'?'ok':'review'));
+        const stateCell=row.insertCell();stateCell.append(healthBadge(state,r.state==='quarantined'?'ok':'review'));
+        const allowed=quarantineAllowlist.some(x=>x.path.toLowerCase()===String(r.path).toLowerCase()&&x.sha256===r.sha256);
+        if(allowed)stateCell.append(element('small','Allowlisted'));
+        else if(csrf&&r.state==='quarantined')stateCell.append(allowanceButton(r,true));
     }
     if(!rows.length){const row=body.insertRow(),cell=row.insertCell();cell.colSpan=6;cell.textContent=quarantineItems.length?'No records match your search.':'No sealed malware evidence in quarantine.';}
+    const list=byId('quarantine-allowlist');list.replaceChildren();
+    for(const entry of quarantineAllowlist){
+        const line=element('p');line.append(element('strong',entry.path),element('br'),element('code',entry.sha256));
+        if(csrf)line.append(document.createTextNode(' '),allowanceButton(entry,false));list.append(line);
+    }
+    if(!quarantineAllowlist.length)list.append(element('small','No files on the allowlist.'));
     byId('quarantine-total').textContent=quarantineItems.length.toLocaleString()+' vault items · '+matches.toLocaleString()+' matching';
     byId('quarantine-page').textContent='Page '+quarantinePage+' of '+pages;
     byId('quarantine-previous').disabled=quarantinePage===1;byId('quarantine-next').disabled=quarantinePage===pages;
@@ -1283,9 +1463,9 @@ async function refreshQuarantine(force=false){
     try{
         const data=await request('/ui/endpoint-quarantine');
         if(quarantineBusy)return;
-        const items=Array.isArray(data.items)?data.items:[],receipts=Array.isArray(data.recentDeletions)?data.recentDeletions:[],key=JSON.stringify([items,receipts]);
+        const items=Array.isArray(data.items)?data.items:[],receipts=Array.isArray(data.recentDeletions)?data.recentDeletions:[],allowed=Array.isArray(data.allowlist)?data.allowlist:[],key=JSON.stringify([items,receipts,allowed]);
         quarantineAvailable=true;
-        if(quarantineSnapshotKey!==key){quarantineItems=items;quarantineReceipts=receipts;quarantineSnapshotKey=key;
+        if(quarantineSnapshotKey!==key){quarantineItems=items;quarantineReceipts=receipts;quarantineAllowlist=allowed;quarantineSnapshotKey=key;
             const eligible=new Set(items.filter(r=>r.deletable===true).map(r=>r.id));for(const id of quarantineSelected)if(!eligible.has(id))quarantineSelected.delete(id);
             renderQuarantine();const target=byId('quarantine-deletions');target.replaceChildren(receipts.length?table(receipts,'endpoint quarantine deletions'):element('p','No permanent deletions recorded.'));
         }else quarantineSelectionState();
@@ -1452,7 +1632,7 @@ async function renderHealth(){
             if(critical>0)parts.push(critical+' critical/error alert'+(critical===1?'':'s'));
             if(warnings>0)parts.push(warnings+' warning'+(warnings===1?'':'s'));
             if(!parts.length&&categoryState.kind!=='ok')parts.push(result.status==='scanning'&&!categoryState.messages.length?'Baseline verification in progress':'Protection status requires review');
-            if(parts.length){summary.append(element('span',parts.join(' · ')+'. '));const link=element('a','View findings and diagnostics');link.href=result.status==='disabled'?'/alerts':'#endpoint-alert-diagnostics';if(result.status!=='disabled')link.onclick=()=>{const d=byId('endpoint-alert-diagnostics');if(d){endpointJump(d);d.open=true;}};summary.append(link);section.append(summary);}
+            if(parts.length){summary.append(element('span',parts.join(' · ')+'. '));const link=element('a','View findings and diagnostics');link.href=result.status==='disabled'?'/alerts':'#ep-active-evidence';if(result.status!=='disabled')link.onclick=e=>{e.preventDefault();showEndpointFindings();};summary.append(link);section.append(summary);}
         }
         if(key==='smart'&&rows.length){for(const disk of rows)section.append(renderDrive(disk));}
         else if(key==='events'||key==='event_details'){for(const group of rows){const heading=element('h3',group.channel+' ');heading.append(healthBadge(group.status,healthKind(group.status)));if(group.truncated)heading.append(' · capped');section.append(heading,table(group.items||[],key+' · '+group.channel));}}
@@ -1471,7 +1651,7 @@ async function renderHealth(){
                     {name:'Entropy changes',value:result.entropyChanges,kind:rows.some(r=>r.change==='Possible ransomware activity')?'review':'ok',foot:'Minimum sample: '+(result.entropyMinimumSampleBytes??'—')+' bytes · current ≥ '+(result.entropyMinimumCurrent??'—')+' · increase ≥ '+(result.entropyMinimumIncrease??'—'),target:'ep-behavior-evidence',explanation:'Open entropy-based evidence'},
                     {name:'Extended entropy changes',value:result.extendedEntropyPeak,kind:rows.some(r=>r.change==='Possible ransomware activity (extended observation)')?'review':'ok',foot:'Peak in one folder · '+(result.extendedEntropyWindowSeconds??'—')+' s · warning threshold: '+(result.extendedEntropyThreshold??'—'),target:'ep-behavior-evidence',explanation:'Open extended entropy evidence'},
                     {name:'Canary files',value:result.canaryCount,kind:rows.some(r=>r.change==='Canary integrity violation')?'fail':result.canaryCount===0?'unknown':((result.canaries||[]).some(c=>c.status==='critical')?'fail':(result.canaries||[]).some(c=>c.status!=='Enrolled')?'review':'ok'),foot:result.canaryCount===0?'Not configured':'Configured canaries',target:'ep-canary-evidence',explanation:'Open canary evidence'},
-                    {name:'Active findings',value:result.violations,kind:danger?'fail':warnings||coverage||Number(result.violations)>0?'review':independent,foot:'Active security and operational alert records',target:'endpoint-alert-diagnostics',openId:'endpoint-alert-diagnostics',explanation:'Open findings and diagnostics'},
+                    {name:'Active findings',value:result.violations,kind:danger?'fail':warnings||coverage||Number(result.violations)>0?'review':independent,foot:'Active security and operational findings',target:'ep-active-evidence',explanation:'Open findings and diagnostics'},
                     {name:'Mode',value:result.mode,kind:result.mode==='monitor'?'ok':result.responseEngineStatus==='Ready'&&(result.responsePathsReadiness||[]).length&&(result.responsePathsReadiness||[]).every(x=>x.status==='ok')?'ok':'review',foot:(result.mode==='monitor'?'Detection only':'Engine: '+(result.responseEngineStatus||'Not checked')+' · Response paths: '+((result.responsePathsReadiness||[]).length&&(result.responsePathsReadiness||[]).every(x=>x.status==='ok')?'Advisory clear':'Review access'))+' · Process correlation: '+(result.processCorrelation||'Unavailable'),target:'endpoint-evidence',explanation:'Open response and evidence details'}
                 ];
                 for(const cardInfo of cards){
@@ -1536,7 +1716,7 @@ async function renderHealth(){
                 const coverageHeading=element('h3','Scan coverage details');coverageHeading.id='ep-coverage-evidence';section.append(coverageHeading,element('p',result.coverageIssueCount==null?'Coverage details not reported by this service.':String(result.coverageIssueCount)+' outstanding file/path scan issues. Showing up to 100 recent paths. These are coverage gaps, not malware detections.'));
                 if((result.coverageBreakdown||[]).length)section.append(table(result.coverageBreakdown,'endpoint coverage categories'));
                 if((result.coverageDetails||[]).length)section.append(table(result.coverageDetails,'endpoint scan coverage'));
-                const findingHeading=element('h3','Active detections, coverage warnings and response evidence');findingHeading.id='ep-active-evidence';section.append(findingHeading,rows.length?table(rows,key):element('p',result.status==='ok'?'No active findings.':'Scan pending or incomplete.'));
+                const findingHeading=element('h3','Active detections, coverage warnings and response evidence');findingHeading.id='ep-active-evidence';if(csrf&&(rows.length||result.coverageIssueCount)){findingHeading.classList.add('ep-findings-heading');findingHeading.append(findingDeleteButton(null));}section.append(findingHeading,rows.length?table(rows,key):element('p',result.status==='ok'?'No active findings.':'Scan pending or incomplete.'));
                 section.append(element('h3','Recent threat and response history (latest 100)'),(result.recentIncidents||[]).length?table(result.recentIncidents,'endpoint incident history'):element('p','No recorded incidents.'));
                 section.append(element('p','Use Quarantine manager above to review or permanently delete isolated payloads. Full detection history remains in the endpoint database.'));
 
@@ -1672,13 +1852,44 @@ async function start(){
     }
     const session=await request('/ui/session');csrf=session.admin?(session.csrf||''):'';
     if(page==='settings'){
+        byId('integrity-start-over').onclick=async e=>{
+            const button=e.currentTarget;
+            if(!await confirmAction('Start a new integrity baseline?', 'Clear integrity alert history and rebuild the baseline using the saved monitoring paths. Verify that the current files are trusted before continuing.', 'Reset and rebuild',true))return;
+            button.disabled=true;
+            try{
+                await request('/ui/integrity-reset',{});
+                notice('Reset queued. Waiting for the integrity scanner.');
+                let state;
+                do{
+                    await new Promise(resolve=>setTimeout(resolve,1500));
+                    state=(await request('/ui/integrity-reset')).state;
+                }while(state==='Queued'||state==='Rebuilding');
+                if(state!=='Completed')throw new Error('Baseline rebuild did not complete. Open Data Integrity to review scan coverage and errors.');
+                notice('Integrity baseline rebuilt and previous integrity alert history cleared.');
+            }catch(ex){failure(ex);}finally{button.disabled=false;}
+        };
         setupRemoteDirectories(session);
         await settingsPage();
+        if(csrf){setupIntegrityWizard(session);setupEndpointWizard(session);}
         if(location.hash)revealCategory();
         return;
     }
     if(page==='integrity'||page==='endpoint'){
-        if(page==='endpoint'){setupEndpointWorkspace();setupEndpointControls();setupQuarantineManager();}else setupIntegrityControls();
+        if(page==='endpoint'){
+            setupEndpointWorkspace();setupEndpointControls();setupQuarantineManager();
+            if(csrf){
+                const launch=byId('endpoint-wizard-launch');launch.hidden=false;
+                // The header wizard link navigates directly to the settings dialog.
+                try{const model=await request('/ui/settings');if(offerEndpointWizard(model.config.Endpoint,session)){location.replace('/settings#endpoint-wizard');return;}}catch(ex){failure(ex);}
+            }
+        }else {
+            setupIntegrityControls();
+            if(csrf){
+                const launch=byId('integrity-wizard-launch');launch.hidden=false;
+                launch.onclick=()=>location.assign('/settings#integrity-wizard');
+                try{const model=await request('/ui/settings');if(shouldOfferIntegrityWizard(model.config.Integrity,session)){location.replace('/settings#integrity-wizard');return;}}catch(ex){failure(ex);}
+            }
+        }
         async function pollIntegrity(){try{await renderHealth();}catch(ex){if(page==='endpoint'){const alertFreshness=byId('endpoint-alert-review-freshness');if(alertFreshness)alertFreshness.textContent='Alert refresh failed. Showing last received records; verify current status before acting.';renderEndpointResources(null,false);renderContainmentReadiness(null);endpointOverview(null,[]);epRenderKey='';byId('endpoint-telemetry-warning').hidden=false;byId('endpoint-live').dataset.state='warning';byId('endpoint-live-state').textContent='Unable to refresh scanner telemetry';byId('ep-scan-summary').textContent='Telemetry refresh failed';byId('ep-worker-summary').textContent='Worker state unknown';byId('endpoint-scan-now').disabled=true;endpointAck=null;endpointAckControls();}else{byId('integrity-live').dataset.state='warning';byId('integrity-live-state').textContent='Unable to refresh scanner telemetry';byId('integrity-scan-now').disabled=true;}failure(ex);}finally{setTimeout(pollIntegrity,2000);}}
         await pollIntegrity();return;
     }

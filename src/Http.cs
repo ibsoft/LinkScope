@@ -24,7 +24,7 @@ namespace LinkScope {
             }return found;
         }
         static HttpError Bad(){return new HttpError(400,"Invalid HTTP request.");}
-        internal static Request Read(Stream stream,Func<Request,int> bodyLimit=null){
+        internal static Request Read(Stream stream,Func<Request,int> bodyLimit=null,Action<Request> parsedHeaders=null){
             const int limit=12288;var buffer=new byte[limit];int used=0,end=-1;
             while(used<limit && end<0){
                 int n=stream.Read(buffer,used,limit-used);if(n==0)throw Bad();int from=Math.Max(0,used-3);used+=n;
@@ -35,13 +35,14 @@ namespace LinkScope {
             var lines=Encoding.ASCII.GetString(buffer,0,end).Split(new[]{"\r\n"},StringSplitOptions.None);
             if(lines.Length>64)throw Bad();var first=lines[0].Split(' ');
             if(first.Length!=3||first[2]!="HTTP/1.1"||!first[1].StartsWith("/")||first[1].StartsWith("//")||first[1].Contains("#")||first[1].Contains("\\")||first[1].Any(char.IsControl)||first[1].Length>2048)throw Bad();
-            if(first[0]!="GET"&&first[0]!="POST")throw new HttpError(405,"Method unavailable.");
             var path=first[1].Split(new[]{'?'},2);var r=new Request{Method=first[0],Path=path[0],Query=path.Length>1?path[1]:""};
             foreach(var line in lines.Skip(1)){
                 int split=line.IndexOf(':');if(split<1)throw Bad();var name=line.Substring(0,split);var value=line.Substring(split+1).Trim(' ');
                 if(name.Any(c=>!(c>='a'&&c<='z'||c>='A'&&c<='Z'||c>='0'&&c<='9'||c=='-'))||value.Any(char.IsControl)||r.Headers.ContainsKey(name))throw Bad();
                 r.Headers.Add(name,value);
             }
+            if(parsedHeaders!=null)parsedHeaders(r);
+            if(first[0]!="GET"&&first[0]!="POST")throw new HttpError(405,"Method unavailable.");
             if(r.Header("Host")==null||r.Header("Transfer-Encoding")!=null||r.Header("Content-Encoding")!=null||r.Header("Expect")!=null)throw Bad();
             string upgrade=r.Header("Upgrade");
             if(upgrade!=null&&!(r.Path=="/ui/desktop-stream"&&first[0]=="GET"&&String.Equals(upgrade,"websocket",StringComparison.OrdinalIgnoreCase)))throw Bad();
@@ -173,12 +174,53 @@ namespace LinkScope {
         internal bool Attachment;
         internal int Code=200;internal string Mime="application/json; charset=utf-8",Cookie,Location;internal byte[] Bytes;
         internal static Reply Json(object value){return new Reply{Bytes=Encoding.UTF8.GetBytes(Config.Json().Serialize(value))};}
+        internal static bool IsPageRequest(Request r){
+            if(r==null||r.Path.StartsWith("/assets/",StringComparison.Ordinal)||r.Path.StartsWith("/api/",StringComparison.Ordinal)||r.Path.StartsWith("/ui/",StringComparison.Ordinal)||r.Path.StartsWith("/auth/",StringComparison.Ordinal))return false;
+            string mode=r.Header("Sec-Fetch-Mode");
+            if(mode!=null)return mode=="navigate";
+            return (r.Header("Accept")??"").Split(',').Any(value=>value.Trim().Split(';')[0].Equals("text/html",StringComparison.OrdinalIgnoreCase));
+        }
+        internal static Reply RequestError(Request request,int code,string message){
+            return IsPageRequest(request)?PageError(code,false,message):Error(code,message);
+        }
+        static readonly string ErrorTemplate=Encoding.UTF8.GetString(Program.Resource("error.html")).Replace("\r\n","\n");
+        internal static readonly string ErrorStylePolicy=ErrorStyleSource();
+        static string ErrorStyleSource(){
+            int start=ErrorTemplate.IndexOf("<style>",StringComparison.Ordinal)+7;
+            string css=ErrorTemplate.Substring(start,ErrorTemplate.IndexOf("</style>",start,StringComparison.Ordinal)-start);
+            using(var sha=System.Security.Cryptography.SHA256.Create())return "'sha256-"+Convert.ToBase64String(sha.ComputeHash(Encoding.UTF8.GetBytes(css)))+"'";
+        }
+        bool errorDocument;
+        internal static Reply PageError(int code,bool offline=false,string detail=null){
+            string title,help,action="";
+            switch(code){
+                case 400:title="This request could not be read";help="Open the dashboard and try the page again.";break;
+                case 401:title="Sign in to continue";help="Open the sign-in page to start a new LinkScope session.";break;
+                case 403:title="Access denied";help="Check that your account and this computer are allowed to open this page. Contact your LinkScope administrator if you need access.";break;
+                case 404:title="Page not found";help="Check the address or open the dashboard to find the page.";break;
+                case 405:title="Action unavailable";help="Open the dashboard and use the controls on the page to perform this action.";break;
+                case 408:title="The request timed out";help="Check your connection and reload the page.";break;
+                case 409:title="The request conflicts with the current state";help="Refresh the page to see the latest information before trying again.";break;
+                case 413:title="Request too large";help="Reduce the size of the request and try again.";break;
+                case 429:title="Too many requests";help="Wait five minutes before trying again.";break;
+                case 431:title="Request headers are too large";help="Clear this site's cookies and sign in again.";break;
+                case 500:title="Something went wrong";help="Try again shortly. If the problem continues, ask your administrator to check the LinkScope application logs.";break;
+                case 503:title="LinkScope is temporarily unavailable";help="Try again shortly. If the problem continues, ask your administrator to check the LinkScope service.";break;
+                default:title="This page could not be opened";help="Return to the dashboard or try again later.";break;
+            }
+            if(offline){title="Cannot reach LinkScope";help="Check your connection to the monitoring server, then try this page again.";}
+            if(code==401||code==403)action="<a href=\"/login\">Sign in</a>";
+            if(offline||code==408||code>=500)action="<a href=\"\">Try again</a>";
+            string html=ErrorTemplate.Replace("{{title}}",title).Replace("{{help}}",help).Replace("{{status}}",offline?"Connection unavailable":"HTTP "+code).Replace("{{action}}",action).Replace("{{detail}}",String.IsNullOrWhiteSpace(detail)||code>=500?"":"<p class=\"detail\">"+WebUtility.HtmlEncode(detail)+"</p>");
+            return new Reply{Code=code,Mime="text/html; charset=utf-8",Bytes=Encoding.UTF8.GetBytes(html),errorDocument=true};
+        }
         internal static Reply Error(int status,string message){var r=Json(new {error=message});r.Code=status;return r;}
         internal void Send(Stream s,bool tls){
             var reason=((HttpStatusCode)Code).ToString();
             var h=new StringBuilder("HTTP/1.1 ").Append(Code).Append(" ").Append(reason).Append("\r\nContent-Type: ").Append(Mime)
                 .Append("\r\nContent-Length: ").Append(Bytes.Length).Append("\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nX-Frame-Options: DENY\r\nCross-Origin-Resource-Policy: same-origin\r\nPermissions-Policy: camera=(), microphone=(), geolocation=()\r\nX-Permitted-Cross-Domain-Policies: none\r\n");
-            h.Append("Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; img-src 'self' data:; frame-ancestors 'none'; form-action 'self'; base-uri 'none'; object-src 'none'\r\n");
+            if(errorDocument)h.Append("Content-Security-Policy: default-src 'none'; style-src ").Append(ErrorStylePolicy).Append("; frame-ancestors 'none'; base-uri 'none'; form-action 'none'\r\n");
+            else h.Append("Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; img-src 'self' data:; frame-ancestors 'none'; form-action 'self'; base-uri 'none'; object-src 'none'\r\n");
             if(tls)h.Append("Strict-Transport-Security: max-age=31536000\r\n");
             if(Attachment)h.Append("Content-Disposition: attachment; filename=download.bin\r\n");
             if(Location!=null)h.Append("Location: ").Append(Location).Append("\r\n");

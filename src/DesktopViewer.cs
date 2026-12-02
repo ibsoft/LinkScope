@@ -13,11 +13,11 @@ using Microsoft.Win32.SafeHandles;
 using LinkScope.Desktop;
 
 namespace LinkScope {
-    public sealed class DesktopInput { public string action{get;set;} public string invitation{get;set;} public string lease{get;set;} public long sequence{get;set;} public int width{get;set;} public int quality{get;set;} public int monitor{get;set;} public int targetFps{get;set;} public bool adaptive{get;set;} public bool control{get;set;} public string kind{get;set;} public string inputAction{get;set;} public int x{get;set;} public int y{get;set;} public int key{get;set;} public int wheel{get;set;} public string button{get;set;} public string text{get;set;} public DesktopInput[] events{get;set;} }
+    public sealed class DesktopInput { public string action{get;set;} public string invitation{get;set;} public string lease{get;set;} public long sequence{get;set;} public int width{get;set;} public int quality{get;set;} public int monitor{get;set;} public int targetFps{get;set;} public string codec{get;set;} public bool gpu{get;set;} public int bandwidthKbps{get;set;} public bool adaptive{get;set;} public bool control{get;set;} public string kind{get;set;} public string inputAction{get;set;} public int x{get;set;} public int y{get;set;} public int key{get;set;} public int wheel{get;set;} public string button{get;set;} public string text{get;set;} public DesktopInput[] events{get;set;} }
     public sealed class DesktopMonitor { public int index{get;set;} public bool primary{get;set;} public int width{get;set;} public int height{get;set;} }
     internal static class DesktopViewer {
         static readonly SemaphoreSlim Slot=new SemaphoreSlim(1,1);
-        sealed class Share { internal Session Owner; internal string Id,Lease; internal byte[] Secret; internal Stopwatch Age=Stopwatch.StartNew(); internal long Last,LastFrame,MaxAge; internal ulong FrameSequence,InputSequence; internal readonly object FrameGate=new object(); internal readonly DesktopReplayWindow Replay=new DesktopReplayWindow(); internal bool Managed,Control,InputAudited; internal uint AgentPid,ConsoleId; internal DesktopInput StreamProfile;
+        sealed class Share { internal Session Owner; internal string Id,Lease; internal byte[] Secret; internal Stopwatch Age=Stopwatch.StartNew(); internal long Last,LastFrame,MaxAge; internal ulong FrameSequence,InputSequence; internal readonly object FrameGate=new object(); internal readonly DesktopReplayWindow Replay=new DesktopReplayWindow(); internal bool Managed,Control,InputAudited; internal uint AgentPid,ConsoleId; internal DesktopInput StreamProfile; internal object StreamOwner;
             internal void NoteInput(Action started){if(!InputAudited&&started!=null){started();InputAudited=true;}}
         }
         static Share current;
@@ -108,18 +108,20 @@ namespace LinkScope {
             finally{ClearShare();}
         }
         static bool ControlApproved(){var account=DesktopPolicy.ReadAccount();var control=DesktopPolicy.ReadControlAccount();return account!=null&&account.Equals(control);}
-        static bool Profile(DesktopInput v){return v.width>=480&&v.width<=1920&&v.quality>=30&&v.quality<=85&&v.monitor>=0&&v.monitor<64;}
-        static byte[] Frame(Share s,DesktopInput v,bool stop){
+        static bool Profile(DesktopInput v){return (v.codec==null||v.codec=="jpeg"||v.codec=="h264"||v.codec=="vp8")&&(v.bandwidthKbps==0||(v.bandwidthKbps>=512&&v.bandwidthKbps<=8000))&&v.width>=480&&v.width<=1920&&v.quality>=30&&v.quality<=85&&v.monitor>=0&&v.monitor<64;}
+        static byte[] Frame(Share s,DesktopInput v,bool stop,byte codec=0,bool restart=false){
             lock(s.FrameGate){
             try{using(var pipe=new NamedPipeClientStream(".",DesktopProtocol.Prefix+s.Id,PipeAccessRights.ReadWrite|PipeAccessRights.Synchronize,PipeOptions.Asynchronous,TokenImpersonationLevel.Identification,HandleInheritability.None)){
                 pipe.Connect(900);uint pid,session;if(!GetNamedPipeServerProcessId(pipe.SafePipeHandle,out pid)||!ProcessIdToSessionId(pid,out session)||session==0)throw new IOException();
                 if(s.Managed&&(pid!=s.AgentPid||session!=s.ConsoleId||!VerifyManagedAgent(pid,session)))throw new IOException();
                 using(var deadline=new Timer(delegate{try{pipe.Dispose();}catch{}},null,2500,Timeout.Infinite)){
                     var req=new byte[42];Buffer.BlockCopy(DesktopProtocol.Unhex(s.Lease),0,req,0,16);Buffer.BlockCopy(BitConverter.GetBytes(checked(++s.FrameSequence)),0,req,16,8);Buffer.BlockCopy(BitConverter.GetBytes(v.width),0,req,32,4);req[36]=(byte)v.quality;req[37]=(byte)(stop?1:0);Buffer.BlockCopy(BitConverter.GetBytes(v.monitor),0,req,38,4);
+                    // Older JPEG agents ignore these authenticated reserved bytes.
+                    if(codec!=0){req[24]=codec;req[25]=(byte)(restart?1:0);req[26]=(byte)v.targetFps;req[27]=(byte)(v.gpu?1:0);Buffer.BlockCopy(BitConverter.GetBytes(v.bandwidthKbps),0,req,28,4);}
                     DesktopProtocol.Write(pipe,req);DesktopProtocol.Write(pipe,DesktopProtocol.Mac(s.Secret,"request",req,new byte[0]));pipe.Flush();if(stop)return null;
                     int n=BitConverter.ToInt32(DesktopProtocol.Read(pipe,4),0);if(n<4||n>DesktopProtocol.MaxFrame)throw new IOException();
                     var bytes=DesktopProtocol.Read(pipe,n);var proof=DesktopProtocol.Read(pipe,32);
-                    if(!DesktopProtocol.Equal(proof,DesktopProtocol.Mac(s.Secret,"response",req,bytes))||bytes[0]!=255||bytes[1]!=216||bytes[n-2]!=255||bytes[n-1]!=217)throw new IOException();if(s.Managed&&!VerifyManagedAgent(pid,session))throw new IOException();return bytes;
+                    if(!DesktopProtocol.Equal(proof,DesktopProtocol.Mac(s.Secret,"response",req,bytes))||!DesktopProtocol.ValidFrame(bytes,codec))throw new IOException();if(s.Managed&&!VerifyManagedAgent(pid,session))throw new IOException();return bytes;
                 }
             }}catch(Exception){throw new HttpError(503,"Approved desktop sharing ended or the console is unavailable.");}
             }
@@ -249,7 +251,8 @@ namespace LinkScope {
             if(control==null||control.action!="stream")throw new HttpError(400,"Unknown desktop stream control.");
             if(!Profile(control)||control.targetFps<1||control.targetFps>30)throw new HttpError(400,"Invalid desktop stream profile.");
             if(!Slot.Wait(1500))throw new HttpError(429,"Desktop viewer busy.");
-            try{var active=vCurrent(session);if(!authorized()||active==null||!DesktopProtocol.IsHex(control.lease,32)||!Access.Equal(active.Lease,control.lease))throw new HttpError(403,"Desktop stream authorization expired.");}
+            var streamOwner=new object();
+            try{var active=vCurrent(session);if(!authorized()||active==null||!DesktopProtocol.IsHex(control.lease,32)||!Access.Equal(active.Lease,control.lease))throw new HttpError(403,"Desktop stream authorization expired.");active.StreamOwner=streamOwner;active.StreamProfile=control;}
             finally{Slot.Release();}
             s.ReadTimeout=Timeout.Infinite;
             var streamState=new StreamState();var writeLock=new object();
@@ -270,7 +273,7 @@ namespace LinkScope {
                 finally{streamState.Closed=true;}
             }){IsBackground=true,Name="Desktop stream reader"};
             reader.Start();
-            var adaptation=new AdaptiveWidth();var pacing=Stopwatch.StartNew();long nextFrame=0;
+            var adaptation=new AdaptiveWidth();var pacing=Stopwatch.StartNew();long nextFrame=0;bool firstFrame=true;
             try{while(!streamState.Closed){
                 var cycle=Stopwatch.StartNew();
                 if(!authorized())throw new HttpError(403,"Desktop stream authorization expired.");
@@ -278,19 +281,21 @@ namespace LinkScope {
                 if(streamState.Ready&&Slot.Wait(0)){
                     try{
                         Share active=vCurrent(session);
-                        if(active==null||Expired(active)||!object.ReferenceEquals(active.Owner,session))throw new HttpError(403,"Desktop stream lease expired.");
-                        if(active.StreamProfile!=null)control=active.StreamProfile;
+                        if(active==null||active.StreamOwner!=streamOwner||Expired(active)||!object.ReferenceEquals(active.Owner,session))throw new HttpError(403,"Desktop stream lease expired.");
+                        if(active.StreamProfile!=null && control!=active.StreamProfile){control=active.StreamProfile;firstFrame=true;}
                         if(active.Age.ElapsedMilliseconds-active.LastFrame>=33){
                             active.LastFrame=active.Age.ElapsedMilliseconds;
-                            capture=control.adaptive?new DesktopInput{width=adaptation.Choose(control.width),quality=control.quality,monitor=control.monitor}:control;
+                            capture=control.adaptive?new DesktopInput{width=adaptation.Choose(control.width),quality=control.quality,monitor=control.monitor,targetFps=control.targetFps,bandwidthKbps=control.bandwidthKbps,gpu=control.gpu}:control;
                             captureShare=active;frameMonitor=control.monitor;
                         }
                     }finally{Slot.Release();}
                 }
                 if(captureShare!=null){
-                    data=Frame(captureShare,capture,false);
+                    byte codec=(byte)(control.codec=="h264"?1:control.codec=="vp8"?2:0);
+                    data=Frame(captureShare,capture,false,codec,firstFrame);
+                    firstFrame=false;
                     if(!Slot.Wait(1500))throw new HttpError(429,"Desktop viewer busy.");
-                    try{if(!authorized()||captureShare!=vCurrent(session)||Expired(captureShare))throw new HttpError(403,"Desktop stream authorization expired.");captureShare.Last=captureShare.Age.ElapsedMilliseconds;}
+                    try{if(!authorized()||captureShare!=vCurrent(session)||captureShare.StreamOwner!=streamOwner||Expired(captureShare))throw new HttpError(403,"Desktop stream authorization expired.");captureShare.Last=captureShare.Age.ElapsedMilliseconds;}
                     finally{Slot.Release();}
                 }
                 if(data!=null){
@@ -300,6 +305,11 @@ namespace LinkScope {
                 int interval=(1000+control.targetFps-1)/control.targetFps;
                 if(control.adaptive){if(data!=null)adaptation.Observe(control.width,interval,cycle.ElapsedMilliseconds);else if(!streamState.Ready)adaptation.Observe(control.width,interval,interval+1);}
                 long period=Stopwatch.Frequency/control.targetFps;
+                if(data!=null&&control.bandwidthKbps>0){
+                    // A soft frame payload budget. Keep long frames within the viewer watchdog.
+                    long waitMs=Math.Min(4000,(data.Length*8L+control.bandwidthKbps-1)/control.bandwidthKbps);
+                    period=Math.Max(period,Stopwatch.Frequency*waitMs/1000);
+                }
                 nextFrame+=period;
                 long remaining=nextFrame-pacing.ElapsedTicks;
                 if(remaining>0)Thread.Sleep((int)Math.Ceiling(remaining*1000.0/Stopwatch.Frequency));
