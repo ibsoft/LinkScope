@@ -7,14 +7,17 @@ using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
+using System.Text;
 using System.Threading;
 using System.Web;
 
 namespace LinkScope {
     public sealed class LoginInput {public string user{get;set;}public string password{get;set;}public string newPassword{get;set;}public string otp{get;set;}}
     public sealed class TokenInput {public string name{get;set;}public int days{get;set;}public string[] categories{get;set;}public string id{get;set;}}
+    public sealed class ProtectionAlertDelete {public string id{get;set;}}
     public sealed class IntegrityEdit {public string IntegrityReason{get;set;}}
     public sealed class WebQuarantineInput {public string id{get;set;} public string hash{get;set;} }
+    public sealed class QuarantineAllowanceInput {public string id{get;set;} public string action{get;set;}}
     public sealed class QuarantineDeleteInput { public string[] ids {get;set;} }
     public sealed class ContainmentTestInput { public string marker {get;set;} }
     public sealed class LiveAuditProbeInput { public string directory {get;set;} }
@@ -79,10 +82,19 @@ namespace LinkScope {
             Asset("/assets/navigation-v14.css","navigation.css","text/css");Asset("/assets/navigation-v15.css","navigation.css","text/css");Asset("/assets/navigation-v16.css","navigation.css","text/css");Asset("/assets/navigation-v24.css","navigation.css","text/css");Asset("/assets/theme-workspace-v11.css","theme.css","text/css");Asset("/assets/app-security-details-v16.css","app.css","text/css");Asset("/assets/app-security-details-v16.js","app.js","application/javascript");Asset("/assets/app-integrity-live-v15.css","app.css","text/css");Asset("/assets/app-integrity-live-v15.js","app.js","application/javascript");Asset("/assets/app-settings-v12.css","app.css","text/css");Asset("/assets/app-quarantine-v12.js","app.js","application/javascript");Asset("/assets/report-quarantine-v10.js","report.js","application/javascript");
             Asset("/assets/app-web-response-v84.js","app.js","application/javascript");Asset("/assets/app-settings-remote-v104.js","app.js","application/javascript");Asset("/assets/app-settings-remote-v104.css","app.css","text/css");Asset("/assets/files-v104.js","files.js","application/javascript");
             Asset("/","dashboard.html","text/html");Asset("/login","login.html","text/html");Asset("/system","system.html","text/html");Asset("/integrity","integrity.html","text/html");Asset("/endpoint","endpoint.html","text/html");Asset("/settings","settings.html","text/html");Asset("/alerts","alerts.html","text/html");Asset("/logs","logs.html","text/html");Asset("/ai","ai.html","text/html");
-            foreach(var file in new[]{"users.js","local-qr.js","users.css","audit.js","pwa.js","theme.js","theme.css","loading.js","loading.css","ai.js","ai.css","logs.js","paging.js","charts.js","dashboard.js","report.js","app.js","pdf-lib.min.js","app.css","dashboard.css","toast.js","toast.css"}){
+            foreach(var file in new[]{"users.js","local-qr.js","users.css","audit.js","pwa.js","theme.js","theme.css","loading.js","loading.css","ai.js","ai.css","logs.js","log-details.js","paging.js","charts.js","dashboard.js","report.js","app.js","pdf-lib.min.js","app.css","dashboard.css","toast.js","toast.css"}){
                 string url=file=="pdf-lib.min.js"?"pdf-lib.js":file;Asset("/assets/"+url,file,file.EndsWith(".js")?"application/javascript":"text/css");}
         }
-        void Asset(string url,string file,string mime){assets[url]=new Reply{Mime=mime+"; charset=utf-8",Bytes=Program.Resource(file)};}
+        void Asset(string url,string file,string mime){
+            byte[] bytes=Program.Resource(file);
+            if(file=="sw.js"){
+                string script=Encoding.UTF8.GetString(bytes);
+                string html=Encoding.UTF8.GetString(Reply.PageError(503,true).Bytes);
+                script=script.Replace("/*OFFLINE_PAGE*/null",Config.Json().Serialize(html)).Replace("/*STYLE_HASH*/null",Config.Json().Serialize(Reply.ErrorStylePolicy));
+                bytes=Encoding.UTF8.GetBytes(script);
+            }
+            assets[url]=new Reply{Mime=mime+"; charset=utf-8",Bytes=bytes};
+        }
         static readonly string BuildVersion=System.Text.Encoding.UTF8.GetString(Program.Resource("build-version.txt")).Trim();
         Reply PageAsset(string path,Session session=null){
             var template=assets[path];
@@ -165,7 +177,7 @@ namespace LinkScope {
                 SslStream tls=null;Stream stream=raw;bool fileSlot=false;
                 try{
                     if(cert!=null){tls=new SslStream(raw,true);tls.AuthenticateAsServer(cert,false,SslProtocols.Tls12,false);stream=tls;}
-                    Reply reply;Request req=null;bool upgraded=false;var timer=System.Diagnostics.Stopwatch.StartNew();
+                    Reply reply;Request req=null,pageRequest=null;bool upgraded=false;var timer=System.Diagnostics.Stopwatch.StartNew();
                     try{req=Request.Read(stream,delegate(Request headers){
                         int desktopLength;
                         if(headers.Path=="/ui/desktop"&&headers.Method=="POST"&&Int32.TryParse(headers.Header("Content-Length"),out desktopLength)&&desktopLength>48*1024){
@@ -185,7 +197,7 @@ namespace LinkScope {
                         if(!remoteTransferSlot.Wait(0))throw new HttpError(429,"File transfer busy. Retry shortly.");
                         fileSlot=true;deadline.Change(60000,Timeout.Infinite);
                         return ((TransferLimit+2)/3)*4+16384;
-                    });
+                    },headers=>pageRequest=headers);
                         if(!ClientFirewall.Allows(ip,settings.AllowedClientIPs)){
                             try{UserAudit.Write("Unauthenticated",ip,"IP firewall denied access",403,"Denied");}catch(Exception ex){Program.Log(ex);}
                             throw new HttpError(403,"Access denied by IP firewall.");
@@ -209,15 +221,15 @@ namespace LinkScope {
                             return;
                         }
                         reply=Route(req,ip);
-                    }catch(HttpError ex){if(upgraded){Program.Log(ex);return;}reply=Reply.Error(ex.Status,ex.Message);}
-                    catch(InvalidDataException ex){if(upgraded){Program.Log(ex);return;}reply=Reply.Error(400,ex.Message);}
-                    catch(Exception ex){Program.Log(ex);if(upgraded)return;reply=Reply.Error(503,"LinkScope could not complete this request.");}
+                    }catch(HttpError ex){if(upgraded){Program.Log(ex);return;}reply=Reply.RequestError(pageRequest,ex.Status,ex.Message);}
+                    catch(InvalidDataException ex){if(upgraded){Program.Log(ex);return;}reply=Reply.RequestError(pageRequest,400,ex.Message);}
+                    catch(Exception ex){Program.Log(ex);if(upgraded)return;reply=Reply.RequestError(pageRequest,503,"LinkScope could not complete this request.");}
                     try{AuditRequest(req,reply.Code,ip,timer.ElapsedMilliseconds);RecordUserAudit(req,reply.Code,ip);reply.Send(stream,cert!=null);}
                     finally{if(reply.RestartAccepted)restartReplySent.Set();}
                 }finally{try{if(tls!=null)tls.Dispose();}finally{if(fileSlot)remoteTransferSlot.Release();}}
             }
         }
-        static readonly HashSet<string> knownRoutes=new HashSet<string>{"/ui/desktop","/ui/desktop-stream","/remote-control","/remote-viewer","/files","/ui/files","/activation","/ui/activation","/users","/account","/ui/users","/ui/account","/endpoint","/ui/endpoint","/ui/endpoint-scan","/ui/endpoint-alert-read","/ui/endpoint-alert-retry","/ui/endpoint-web-quarantine","/ui/endpoint-containment-tests","/ui/endpoint-audit-probe","/ui/endpoint-external-probe","/ui/endpoint-protection-lab","/ui/endpoint-reset","/ui/endpoint-history-reset","/ui/endpoint-ack","/ui/endpoint-signatures","/ui/endpoint-canaries","/ui/endpoint-quarantine","/integrity","/ui/integrity","/ui/integrity-scan","/audit","/ui/audit","/ui/network-card-ack","/ui/connections","/ui/restart","/ui/siem-test","/ui/ai","/ui/ai/ask","/ui/ai/result","/ui/ai/clear","/ui/ai/cancel","/ai","/ui/logs/summary","/","/alerts","/api/history","/api/v1/system","/auth/login","/auth/logout","/login","/logs","/settings","/system","/ui/alert-delivery","/ui/alerts","/ui/alerts/history","/ui/alerts/read","/ui/alerts/read-all","/ui/alerts/search","/ui/logs/search","/ui/report","/ui/report-system","/ui/resource-history","/ui/session","/ui/settings","/ui/smtp-test","/ui/system","/ui/tokens","/ui/tokens/revoke"};
+        static readonly HashSet<string> knownRoutes=new HashSet<string>{"/ui/endpoint-quarantine-allowlist","/ui/endpoint-findings-delete","/ui/alerts/delete","/ui/integrity-reset","/ui/desktop","/ui/desktop-stream","/remote-control","/remote-viewer","/files","/ui/files","/activation","/ui/activation","/users","/account","/ui/users","/ui/account","/endpoint","/ui/endpoint","/ui/endpoint-scan","/ui/endpoint-alert-read","/ui/endpoint-alert-retry","/ui/endpoint-web-quarantine","/ui/endpoint-containment-tests","/ui/endpoint-audit-probe","/ui/endpoint-external-probe","/ui/endpoint-protection-lab","/ui/endpoint-reset","/ui/endpoint-history-reset","/ui/endpoint-ack","/ui/endpoint-signatures","/ui/endpoint-canaries","/ui/endpoint-quarantine","/integrity","/ui/integrity","/ui/integrity-scan","/audit","/ui/audit","/ui/network-card-ack","/ui/connections","/ui/restart","/ui/siem-test","/ui/ai","/ui/ai/ask","/ui/ai/result","/ui/ai/clear","/ui/ai/cancel","/ai","/ui/logs/summary","/","/alerts","/api/history","/api/v1/system","/auth/login","/auth/logout","/login","/logs","/settings","/system","/ui/alert-delivery","/ui/alerts","/ui/alerts/history","/ui/alerts/read","/ui/alerts/read-all","/ui/alerts/search","/ui/logs/search","/ui/report","/ui/report-system","/ui/resource-history","/ui/session","/ui/settings","/ui/smtp-test","/ui/system","/ui/tokens","/ui/tokens/revoke"};
         static bool SuppressDesktopAudit(Request req,int code){
             return req!=null&&req.Path=="/ui/desktop"&&code==200&&(req.AuditAction=="Desktop frame"||req.AuditAction=="Desktop remote input");
         }
@@ -535,6 +547,14 @@ namespace LinkScope {
                     if(History.Now()-lastSignatureRequest<60)throw new HttpError(409,"An update was just requested; wait for task status.");
                     Program.QueueSignatureUpdate();lastSignatureRequest=History.Now();AppJournal.Event(LogLevel.Info,"Endpoint","signatures","Administrator requested a signature refresh.",ip);return Reply.Json(new {accepted=true});
                 }
+                else if(post&&r.Path=="/ui/endpoint-quarantine-allowlist"){
+                    if(!session.IsAdmin)Deny();
+                    var input=Decode<QuarantineAllowanceInput>(r);
+                    if(input==null||(input.action!="add"&&input.action!="remove"))throw new HttpError(400,"Invalid allowlist operation.");
+                    r.AuditAction="Quarantine allowlist "+input.action;
+                    monitor.SetQuarantineAllowance(input.id,input.action=="add");
+                    return Reply.Json(new {ok=true});
+                }
                 else if(r.Path=="/ui/endpoint-quarantine"){
                     if(!post)return Reply.Json(monitor.QuarantineStatus());
                     if(!session.IsAdmin)Deny();var input=Decode<QuarantineDeleteInput>(r);
@@ -563,8 +583,18 @@ namespace LinkScope {
                     r.AuditAction="Destructive endpoint history reset requested";
                     return Reply.Json(monitor.ResetEndpointHistory());
                 }
+                else if(post&&r.Path=="/ui/endpoint-findings-delete"){
+                    if(!session.IsAdmin)Deny();
+                    var input=Decode<ProtectionAlertDelete>(r);
+                    if(input==null)throw new HttpError(400,"Missing finding selection.");
+                    bool all=input.id=="ALL ACTIVE FINDINGS";
+                    r.AuditAction=all?"Clear all active endpoint findings":"Delete active endpoint finding";
+                    return Reply.Json(new {removed=monitor.DeleteActiveFindings(input.id,all)});
+                }
                 else if(post&&r.Path=="/ui/endpoint-reset"){if(!session.IsAdmin)Deny();if(!settings.Endpoint.Enabled)throw new HttpError(409,"Enable endpoint monitoring first.");r.AuditAction="Reset endpoint scan counters and rescan";monitor.ResetEndpointScan();return Reply.Json(new {accepted=true});}
                 else if(post&&r.Path=="/ui/endpoint-scan"){if(!settings.Endpoint.Enabled)throw new HttpError(409,"Enable endpoint monitoring first.");monitor.ScanEndpointNow();return Reply.Json(new {accepted=true});}
+                else if(post&&r.Path=="/ui/alerts/delete"){if(!session.IsAdmin)Deny();alerts.DeleteProtectionAlert(Decode<ProtectionAlertDelete>(r).id);return Reply.Json(new {deleted=true});}
+                else if(r.Path=="/ui/integrity-reset"){if(!session.IsAdmin)Deny();if(!post)return Reply.Json(new {state=monitor.IntegrityResetStatus()});if(!settings.Integrity.Enabled)throw new HttpError(409,"Enable and save integrity monitoring first.");monitor.ResetIntegrity();return Reply.Json(new {accepted=true});}
                 else if(post&&r.Path=="/ui/integrity-scan"){if(!settings.Integrity.Enabled)throw new HttpError(409,"Enable and save integrity monitoring first.");monitor.ScanIntegrityNow();return Reply.Json(new {accepted=true});}
                 else if(post&&r.Path=="/ui/settings"){
                     var next=Decode<Config>(r);next.RequireLogin=true;

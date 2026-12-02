@@ -27,6 +27,7 @@
     <Reference Include="System.Drawing" />
     <Reference Include="System.ServiceProcess" />
     <Reference Include="System.Security" />
+    <Reference Include="System.IO.Compression" />
     <Reference Include="System.Web.Extensions" />
     <Compile Include="Setup.cs" />
     <Compile Include="RemoteSetup.cs" />

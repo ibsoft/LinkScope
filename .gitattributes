@@ -48,3 +48,4 @@
 #*.rtf   diff=astextplain
 #*.RTF   diff=astextplain
 deploy/clamav-latest.msi filter=lfs diff=lfs merge=lfs -text
+deploy/ffmpeg-9.1-essentials_build.zip filter=lfs diff=lfs merge=lfs -text

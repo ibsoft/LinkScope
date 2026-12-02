@@ -114,12 +114,6 @@ body>header.ls-header .ls-nav-compact .ls-account-menu :is(a,button){min-height:
     body>header.ls-header .ls-tools{gap:4px}
     body>header.ls-header .ls-brand-icon{flex-basis:20px;width:20px;height:20px}
 }
-/* No fade/slide at navigation boundaries. */
-@view-transition { navigation: auto; }
-::view-transition-group(root),::view-transition-old(root),::view-transition-new(root){animation:none!important}
-::view-transition-old(root){display:none}
-::view-transition-new(root){mix-blend-mode:normal}
-
 /* V95: licensed Control dropdown, matching the shared header and compact menu. */
 body>header.ls-header #ls-main-nav:has(#ls-control-menu:not([hidden])){overflow:visible}
 body>header.ls-header #ls-control-menu{position:relative;flex:0 0 auto;margin:0;padding:0;min-width:0;background:transparent;border:0;color:#dfedee}

@@ -117,6 +117,10 @@ namespace LinkScope {
                 scanner.Authorize(settings,changed);Check(Equals(AsMap(scanner.Scan(changed,stop))["chainValid"],true),"FIM authorized policy change");
                 string state=Path.Combine(store,"integrity","chain.json");var chain=Config.Json().Deserialize<IntegrityState>(File.ReadAllText(state));chain.Chain[0].Mac=new string('0',64);Config.Save(state,chain);
                 Check(Equals(AsMap(scanner.Scan(changed,stop))["chainValid"],false),"FIM chain tampering detected");
+                scanner.Reset();
+                File.WriteAllText(watched,"new trusted content");
+                var rebuilt=AsMap(scanner.Scan(settings,stop));
+                Check(scanner.BaselineReady(settings)&&Convert.ToInt32(rebuilt["sequence"])==1&&Convert.ToInt32(rebuilt["violations"])==0,"FIM reset rebuilds baseline after damaged chain");
             }
         }
         static void CheckSignatureSchedule(){
@@ -184,6 +188,38 @@ namespace LinkScope {
             Check(!disabled.Enabled&&disabled.Paths.SequenceEqual(new[]{chosen}),"disabled configured policy stays disabled");
         }
         static void CheckEndpoint(string dir){
+            string resetStore=Path.Combine(dir,"finding-reset");
+            using(var ep=new EndpointProtection(resetStore)){
+                Check(ep.DeleteActiveFindings(null,true)==0,"empty active finding reset");
+                string vault=Path.Combine(resetStore,"quarantine"),evidence=Guid.NewGuid().ToString("N"),hash=new string('a',64),original=Path.Combine(dir,"sample.exe");
+                Directory.CreateDirectory(vault);
+                Config.Save(Path.Combine(vault,evidence+".json"),new {id=evidence,path=original,sha256=hash,state="quarantined",utc="fixture"});
+                File.WriteAllBytes(Path.Combine(vault,evidence+".sealed"),new byte[]{1});
+                ep.SetQuarantineAllowance(evidence,true);
+                using(var check=new Sqlite(Path.Combine(resetStore,"endpoint.sqlite"),false)){
+                    Check(EndpointProtection.QuarantineAllowedFile(check,original,hash)&&!EndpointProtection.QuarantineAllowedFile(check,original,new string('b',64))&&!EndpointProtection.QuarantineAllowedFile(check,original+".copy",hash),"allowlist requires matching path and hash");
+                    ep.SetQuarantineAllowance(evidence,false);
+                    Check(!EndpointProtection.QuarantineAllowedFile(check,original,hash),"removed quarantine exception");
+                }
+                string id=EndpointProtection.Id("fixture");
+                using(var db=new Sqlite(Path.Combine(resetStore,"endpoint.sqlite"),false)){
+                    db.Exec("INSERT INTO findings VALUES(?,?,?,?,?,?,?,?,1)",id,"fixture","Audit gap","warning","test","",1,1);
+                    db.Exec("INSERT INTO findings VALUES(?,?,?,?,?,?,?,?,1)",EndpointProtection.Id("path"),"path","Limited","coverage","test","",1,1);
+                    Check(ep.DeleteActiveFindings(id,false)==1&&ep.DeleteActiveFindings(id,false)==0,"individual finding deleted once");
+                    Check(ep.DeleteActiveFindings(null,true)==1,"bulk reset clears remaining coverage");
+                    Check((long)db.Rows("SELECT COUNT(*) FROM endpoint_outbox WHERE active=0")[0][0]==1,"linked alert retirement queued");
+                    string source="Windows Security log (web processes)",gap=WebServerProtection.AuditGap;
+                    string gapId=EndpointProtection.Id(source+"|"+gap),missing="Process creation audit record lacks parent or child image; historical classification incomplete.";
+                    db.Exec("INSERT INTO findings VALUES(?,?,?,?,?,?,?,?,1)",gapId,source,gap,"warning",missing,"",1,1);
+                    db.Exec("INSERT INTO incidents(utc,id,detail) VALUES(?,?,?)",1,gapId,missing);
+                    ep.RecoverProcessImageGap(db);
+                    Check((long)db.Rows("SELECT active FROM findings WHERE id=?",gapId)[0][0]==0,"verified current image coverage retires historical warning");
+                    db.Exec("UPDATE findings SET active=1 WHERE id=?",gapId);
+                    db.Exec("INSERT INTO incidents(utc,id,detail) VALUES(?,?,?)",1,gapId,"Security log cleared");
+                    ep.RecoverProcessImageGap(db);
+                    Check((long)db.Rows("SELECT active FROM findings WHERE id=?",gapId)[0][0]==1,"mixed historical evidence remains under review");
+                }
+            }
             CheckSignatureSchedule();CheckEndpointScope(dir);CheckExplicitEndpointScope(dir);
             long databaseVersion;DateTime definitionStamp;
             var reference=new DateTime(2026,11,28,8,26,59);
@@ -302,6 +338,23 @@ namespace LinkScope {
             remaining=alerts.List(new[]{"endpoint_protection"},true).Select(AsMap).ToArray();
             Check(remaining.Any(a=>Equals(a["title"],"Malware detected")&&Equals(a["read"],true))&&remaining.Any(a=>Equals(a["title"],"New detection")&&Equals(a["read"],false)),"endpoint acknowledgement preserves active threats");
             using(var db=new Sqlite(dbPath,true))Check(Convert.ToInt64(db.Rows("SELECT COUNT(*) FROM alert_events WHERE category='endpoint_protection' AND seq<=? AND is_read=0",cutoff)[0][0])==0&&Convert.ToInt64(db.Rows("SELECT COUNT(*) FROM alert_events WHERE category='ram' AND is_read=0")[0][0])>0,"endpoint acknowledgement does not mark RAM alerts read");
+            string samplePath=@"c:\inetpub\New Bitmap Image.bmp";
+            var completedScan=new List<object[]>{new object[]{1L,now,"signature-check-fixture",samplePath,EndpointProtection.SignatureCheckTitle,"info","Clean · Real-time / canary · 9 ms · stream: OK","",EndpointProtection.CompletedSignatureCheck}};
+            alerts.EndpointTransitions("scan-test-stream",completedScan,cfg);
+            alerts.EndpointTransitions("scan-test-stream",completedScan,cfg);
+            Check(!alerts.List(new[]{"endpoint_protection"},true).Select(AsMap).Any(a=>Equals(a["title"],EndpointProtection.SignatureCheckTitle)),"completed scan stays out of active alerts");
+            using(var db=new Sqlite(dbPath,true)){
+                var entry=db.Rows("SELECT severity,resolved,is_read,message FROM alert_events WHERE title=?",EndpointProtection.SignatureCheckTitle).Single();
+                Check(Equals(entry[0],"info")&&(long)entry[1]==1&&(long)entry[2]==1&&((string)entry[3]).Contains(samplePath+" · Clean"),"real-time check visible in history once without an unread warning");
+            }
+            alerts.Sample("endpoint_protection",new {status="partial",coverageReasons=new[]{"ClamAV signature database freshness: Unknown."}},cfg);
+            var coverageBefore=alerts.List(new[]{"endpoint_protection"},true).Select(AsMap).Single(a=>Equals(a["title"],"endpoint_protection coverage is partial"));
+            Check(Convert.ToString(coverageBefore["message"]).Contains("database freshness"),"coverage alert keeps actual condition");
+            alerts.Sample("endpoint_protection",new {status="scanning",lastScannedPath=samplePath,scanActivity=new[]{new {utc=Telemetry.Utc(History.Now()),path=samplePath,result="Clean",detail="stream: OK"}}},cfg);
+            using(var db=new Sqlite(dbPath,true)){
+                var evidence=db.Rows("SELECT resolved,message FROM alert_events WHERE id=?",coverageBefore["id"]).Single();
+                Check((long)evidence[0]==1&&((string)evidence[1]).Contains(samplePath+" · Clean · stream: OK"),"resolved coverage alert retains matching signature verdict");
+            }
             // Refresh coverage in place, retaining identity, timestamp, read flags and malware evidence.
             alerts.EndpointTransitions("test-stream",new List<object[]>{new object[]{6L,now,"watcher-test","Protected paths","Watcher coverage incomplete","warning","old diagnostic","",1L}},cfg);
             var watcherBefore=alerts.List(new[]{"endpoint_protection"},true).Select(AsMap).Single(a=>Equals(a["title"],"Watcher coverage incomplete"));
@@ -313,6 +366,9 @@ namespace LinkScope {
             Check(!alerts.List(new[]{"endpoint_protection"},true).Select(AsMap).Any(a=>Equals(a["title"],"endpoint_protection coverage is partial")),"specific watcher warning prevents duplicate generic warning");
             alerts.RefreshEndpointWatcherFinding("watcher-test",null);
             Check(!alerts.List(new[]{"endpoint_protection"},true).Select(AsMap).Any(a=>Equals(a["title"],"Watcher coverage incomplete"))&&alerts.List(new[]{"endpoint_protection"},true).Select(AsMap).Any(a=>Equals(a["title"],"Malware detected")),"retire watcher warning only");
+            alerts.DeleteProtectionAlert((string)single["id"]);
+            var reopened=new Alerts(dbPath,legacy);
+            Check(!reopened.List(new[]{"endpoint_protection"},true).Select(AsMap).Any(a=>Equals(a["id"],single["id"])),"deleted endpoint alert absent after reopen");
             var own=new {provider="LinkScope",eventId=4201,level="Warning",recordId=2,utc="test"};
             var external=new {provider="Other provider",eventId=4201,level="Warning",recordId=3,utc="test"};
             alerts.Sample("events",new {status="ok",items=new[]{new {channel="Application",status="ok",items=new[]{own}}}},cfg);
@@ -320,7 +376,31 @@ namespace LinkScope {
             alerts.Sample("events",new {status="ok",items=new[]{new {channel="Application",status="ok",items=new[]{own,external}}}},cfg);
             Check(alerts.List(new[]{"events"},true).Select(AsMap).Single()["message"].ToString().StartsWith("1 in "),"external application event retained");
         }
+        static void CheckErrorPages(){
+            var req=new Request{Method="GET",Path="/missing"};
+            req.Headers["Accept"]="text/html,application/xhtml+xml";
+            foreach(int code in new[]{400,401,403,404,405,408,409,413,429,431,500,503}){
+                var reply=Reply.RequestError(req,code,"<script>alert(1)</script>");
+                string body=Encoding.UTF8.GetString(reply.Bytes);
+                Check(reply.Code==code&&reply.Mime.StartsWith("text/html")&&body.Contains("HTTP "+code)&&body.Contains("LinkScope")&&!body.Contains("<script>")&&!body.Contains("{{"),"HTML navigation error "+code);
+            }
+            req.Headers["Sec-Fetch-Mode"]="cors";
+            Check(Reply.RequestError(req,404,"missing").Mime.StartsWith("application/json"),"fetch errors stay JSON");
+            req.Headers["Sec-Fetch-Mode"]="navigate";req.Path="/ui/settings";
+            Check(Reply.RequestError(req,403,"denied").Mime.StartsWith("application/json"),"API errors stay JSON");
+            var offline=Reply.PageError(503,true);string html=Encoding.UTF8.GetString(offline.Bytes);
+            int start=html.IndexOf("<style>",StringComparison.Ordinal)+7;
+            string css=html.Substring(start,html.IndexOf("</style>",start,StringComparison.Ordinal)-start);
+            using(var sha=System.Security.Cryptography.SHA256.Create()){
+                var hash="'sha256-"+Convert.ToBase64String(sha.ComputeHash(Encoding.UTF8.GetBytes(css)))+"'";
+                using(var stream=new MemoryStream()){
+                    offline.Send(stream,false);string response=Encoding.UTF8.GetString(stream.ToArray());
+                    Check(response.Contains("Cannot reach LinkScope")&&response.Contains("style-src "+hash)&&response.Contains("Cache-Control: no-store"),"offline page and CSP hash");
+                }
+            }
+        }
         internal static void Run(bool testPasswords=false){
+            CheckErrorPages();
             var allowedIPs=ClientFirewall.Validate(new[]{"192.168.1.10","2001:db8::10","::ffff:192.168.1.10"});
             Check(allowedIPs.Length==2 && ClientFirewall.Allows("192.168.1.10",allowedIPs),"IP firewall explicit allow");
             Check(ClientFirewall.Allows("::ffff:127.0.0.1",null)&&ClientFirewall.Allows("::1",null),"IP firewall loopback");

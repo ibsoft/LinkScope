@@ -16,12 +16,16 @@ namespace LinkScope {
         Thread fast,slow,extra,integrityThread,endpointThread;
         readonly EndpointProtection endpoint=new EndpointProtection();
         readonly AutoResetEvent endpointWake=new AutoResetEvent(false);
+        internal int DeleteActiveFindings(string id,bool all){
+            int removed=endpoint.DeleteActiveFindings(id,all);endpointWake.Set();return removed;
+        }
         internal void ScanEndpointNow(){endpointWake.Set();}
         internal void ResetEndpointScan(){endpoint.RequestReset();endpointWake.Set();}
         internal object ResetEndpointHistory(){var result=endpoint.RequestHistoryReset();endpointWake.Set();return result;}
         internal object EndpointHistoryResetStatus(){return endpoint.HistoryResetStatus();}
 
         internal object QuarantineWebFinding(EndpointSettings policy,string findingId,string hash,string actor,string ip,Func<bool> authorized){var result=endpoint.QuarantineWebFinding(policy,findingId,hash,actor,ip,stop,authorized);endpointWake.Set();return result;}
+        internal void SetQuarantineAllowance(string id,bool add){endpoint.SetQuarantineAllowance(id,add);}
         internal object QuarantineStatus(){return endpoint.QuarantineStatus();}
         internal object DeleteQuarantine(string[] ids,string actor,string ip){var result=endpoint.DeleteQuarantine(ids,actor,ip);endpointWake.Set();return result;}
         internal void CreateEndpointCanaries(EndpointSettings policy,string directory){endpoint.CreateManagedCanaries(policy,directory);}
@@ -29,9 +33,36 @@ namespace LinkScope {
         void EndpointLoop(){bool force=true;while(!stop.WaitOne(0)){Config c;lock(gate)c=cfg;object result;bool successfulTick=true,resetReady=false;try{endpoint.WorkerPhase("Processing scan requests");endpoint.ProcessHistoryReset(alerts);resetReady=true;result=endpoint.Tick(c.Endpoint,stop,force,delegate{lock(gate)return ReferenceEquals(cfg,c)&&c.Endpoint.Enabled;});}catch(OperationCanceledException){return;}catch(Exception ex){AppJournal.Fault("Endpoint","scan",ex);successfulTick=false;result=Unavailable();}lock(gate){if(ReferenceEquals(c,cfg)){values["endpoint_protection"]=result;times["endpoint_protection"]=History.Now();try{if(resetReady){endpoint.Publish(alerts,c,successfulTick);alerts.Sample("endpoint_protection",result,c);}}catch(Exception ex){AppJournal.Fault("Endpoint","alerts",ex);}}}endpoint.WorkerPhase(successfulTick?"Waiting for next cycle":"Scan cycle failed; retry pending");force=WaitHandle.WaitAny(new WaitHandle[]{stop,endpointWake},c.Endpoint.Enabled?1000:30000)==1;}}
         readonly FileIntegrity integrity=new FileIntegrity();
         readonly AutoResetEvent integrityWake=new AutoResetEvent(false);
+        int resetPending;
+        volatile string resetStatus="Idle";
+        internal string IntegrityResetStatus(){return resetStatus;}
+        internal void ResetIntegrity(){
+            lock(gate){
+                if(resetPending!=0||resetStatus=="Rebuilding")throw new HttpError(409,"An integrity reset is already queued or running.");
+                resetStatus="Queued";resetPending=1;integrityWake.Set();
+            }
+        }
         internal void ScanIntegrityNow(){integrityWake.Set();}
         internal void AuthorizeIntegrity(IntegritySettings old,IntegritySettings next){integrity.Authorize(old,next);}
-        void IntegrityLoop(){while(!stop.WaitOne(0)){Config c;lock(gate)c=cfg;object result;try{result=integrity.Scan(c.Integrity,stop);}catch(OperationCanceledException){return;}lock(gate){if(ReferenceEquals(cfg,c)){values["data_integrity"]=result;times["data_integrity"]=History.Now();try{alerts.Sample("data_integrity",result,c);}catch(Exception ex){AppJournal.Fault("Integrity","alerts",ex);}}}WaitHandle.WaitAny(new WaitHandle[]{stop,integrityWake},c.Integrity.IntervalSeconds*1000);}}
+        void IntegrityLoop(){
+            while(!stop.WaitOne(0)){
+                Config c;bool reset;
+                lock(gate){c=cfg;reset=resetPending!=0;if(reset){resetPending=0;resetStatus="Rebuilding";}}
+                try{
+                    if(reset){integrity.Reset();alerts.ResetProtectionHistory("data_integrity");}
+                    var result=integrity.Scan(c.Integrity,stop);
+                    lock(gate){
+                        if(ReferenceEquals(cfg,c)){
+                            values["data_integrity"]=result;times["data_integrity"]=History.Now();
+                            alerts.Sample("data_integrity",result,c);
+                        }
+                        if(reset)resetStatus=integrity.BaselineReady(c.Integrity)?"Completed":"Incomplete";
+                    }
+                }catch(OperationCanceledException){return;}
+                catch(Exception ex){if(reset)resetStatus="Failed";AppJournal.Fault("Integrity","scan",ex);}
+                WaitHandle.WaitAny(new WaitHandle[]{stop,integrityWake},c.Integrity.IntervalSeconds*1000);
+            }
+        }
         readonly Dictionary<string,object> values=new Dictionary<string,object>();
         readonly Dictionary<string,long> times=new Dictionary<string,long>();
         readonly string smartScript=Encoding.UTF8.GetString(Program.Resource("smart.ps1"));

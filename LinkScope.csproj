@@ -33,6 +33,7 @@
     <EmbeddedResource Include="src\audit.html"><LogicalName>audit.html</LogicalName></EmbeddedResource>
     <EmbeddedResource Include="src\audit.js"><LogicalName>audit.js</LogicalName></EmbeddedResource>
     <EmbeddedResource Include="src\pwa.js"><LogicalName>pwa.js</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="src\error.html"><LogicalName>error.html</LogicalName></EmbeddedResource>
     <EmbeddedResource Include="src\sw.js"><LogicalName>sw.js</LogicalName></EmbeddedResource>
     <EmbeddedResource Include="src\manifest.webmanifest"><LogicalName>manifest.webmanifest</LogicalName></EmbeddedResource>
     <EmbeddedResource Include="src\pwa-192.png"><LogicalName>pwa-192.png</LogicalName></EmbeddedResource>
@@ -119,6 +120,7 @@
     <EmbeddedResource Include="src\ai.css"><LogicalName>ai.css</LogicalName></EmbeddedResource>
     <EmbeddedResource Include="src\alerts.html"><LogicalName>alerts.html</LogicalName></EmbeddedResource>
     <EmbeddedResource Include="src\charts.js"><LogicalName>charts.js</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="src\log-details.js"><LogicalName>log-details.js</LogicalName></EmbeddedResource>
     <EmbeddedResource Include="src\paging.js"><LogicalName>paging.js</LogicalName></EmbeddedResource>
     <EmbeddedResource Include="src\app.css"><LogicalName>app.css</LogicalName></EmbeddedResource>
     <EmbeddedResource Include="src\app.js"><LogicalName>app.js</LogicalName></EmbeddedResource>
@@ -128,6 +130,7 @@
     <EmbeddedResource Include="src\dashboard.html"><LogicalName>dashboard.html</LogicalName></EmbeddedResource>
     <EmbeddedResource Include="src\dashboard.js"><LogicalName>dashboard.js</LogicalName></EmbeddedResource>
     <EmbeddedResource Include="src\default.json"><LogicalName>default.json</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="Grant-LinkScopeScanAccess.ps1"><LogicalName>Grant-LinkScopeScanAccess.ps1</LogicalName></EmbeddedResource>
     <EmbeddedResource Include="src\hardware-task.ps1"><LogicalName>hardware-task.ps1</LogicalName></EmbeddedResource>
     <EmbeddedResource Include="src\health.ps1"><LogicalName>health.ps1</LogicalName></EmbeddedResource>
     <EmbeddedResource Include="src\login.html"><LogicalName>login.html</LogicalName></EmbeddedResource>

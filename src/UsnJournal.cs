@@ -15,7 +15,7 @@ using Microsoft.Win32.SafeHandles;
 
 namespace LinkScope {
  // Privileged component: NTFS journal metadata and a separate scoped read-only scan pipe.
- // No file bytes are returned to clients, no shell commands, ACL changes or network listener.
+ // Pipe clients cannot change permissions. A separate local policy worker provisions IIS integrity read access.
  internal sealed class UsnJournalService : ServiceBase {
   internal const string Name="LinkScopeUsn";
   const string PipeName="LinkScope.UsnJournal.v2", ScanPipeName="LinkScope.ScopedScan.v1", WatchPipeName="LinkScope.ScopedWatch.v1";
@@ -50,9 +50,64 @@ namespace LinkScope {
    IntPtr scm=OpenSCManager(null,null,1);if(scm==IntPtr.Zero)return false;
    try{IntPtr svc=OpenService(scm,Name,4);if(svc==IntPtr.Zero)return false;try{var b=new byte[36];int n;return QueryServiceStatusEx(svc,0,b,b.Length,out n)&&BitConverter.ToUInt32(b,4)==4&&BitConverter.ToUInt32(b,28)==pid;}finally{CloseServiceHandle(svc);}}finally{CloseServiceHandle(scm);}
   }
-  protected override void OnStart(string[] args){worker=new Thread(Run){IsBackground=true,Name="USN journal reader"};worker.Start();watchLeaseTimer=new System.Threading.Timer(_=>PrunePrivilegedWatches(),null,30000,30000);scanWorker=new Thread(()=>ScanRun(false)){IsBackground=true,Name="Scoped read-only scanner"};scanWorker.Start();watchWorker=new Thread(()=>ScanRun(true)){IsBackground=true,Name="Scoped watcher metadata"};watchWorker.Start();}
-  protected override void OnStop(){stopping.Set();if(watchLeaseTimer!=null)watchLeaseTimer.Dispose();lock(watchLock){foreach(var w in privilegedWatches.Values)w.Watcher.Dispose();privilegedWatches.Clear();}lock(gate){if(active!=null)active.Dispose();if(scanActive!=null)scanActive.Dispose();if(watchActive!=null)watchActive.Dispose();}if(worker!=null)worker.Join(3000);if(scanWorker!=null)scanWorker.Join(3000);if(watchWorker!=null)watchWorker.Join(3000);}
+  Thread integrityAccessWorker;
+  protected override void OnStart(string[] args){
+   integrityAccessWorker=new Thread(IntegrityAccessLoop){IsBackground=true,Name="IIS integrity permissions"};integrityAccessWorker.Start();worker=new Thread(Run){IsBackground=true,Name="USN journal reader"};worker.Start();watchLeaseTimer=new System.Threading.Timer(_=>PrunePrivilegedWatches(),null,30000,30000);scanWorker=new Thread(()=>ScanRun(false)){IsBackground=true,Name="Scoped read-only scanner"};scanWorker.Start();watchWorker=new Thread(()=>ScanRun(true)){IsBackground=true,Name="Scoped watcher metadata"};watchWorker.Start();}
+  protected override void OnStop(){stopping.Set();if(integrityAccessWorker!=null)integrityAccessWorker.Join(3000);if(watchLeaseTimer!=null)watchLeaseTimer.Dispose();lock(watchLock){foreach(var w in privilegedWatches.Values)w.Watcher.Dispose();privilegedWatches.Clear();}lock(gate){if(active!=null)active.Dispose();if(scanActive!=null)scanActive.Dispose();if(watchActive!=null)watchActive.Dispose();}if(worker!=null)worker.Join(3000);if(scanWorker!=null)scanWorker.Join(3000);if(watchWorker!=null)watchWorker.Join(3000);}
   protected override void OnShutdown(){OnStop();}
+  [DllImport("advapi32.dll")] static extern uint GetSecurityInfo(SafeFileHandle h,int type,uint flags,IntPtr owner,IntPtr group,out IntPtr dacl,IntPtr sacl,out IntPtr descriptor);
+  [DllImport("advapi32.dll")] static extern uint SetSecurityInfo(SafeFileHandle h,int type,uint flags,IntPtr owner,IntPtr group,byte[] dacl,IntPtr sacl);
+  [DllImport("advapi32.dll")] static extern uint GetSecurityDescriptorLength(IntPtr descriptor);
+  [DllImport("kernel32.dll")] static extern IntPtr LocalFree(IntPtr memory);
+
+  internal static bool IsIntegrityIisPath(string path){
+   var root=Path.Combine(Path.GetPathRoot(Environment.SystemDirectory),"inetpub");
+   return FileIntegrity.Under(Path.GetFullPath(path).TrimEnd('\\'),root);
+  }
+  static bool GrantIntegrityRead(string path,SecurityIdentifier sid){
+   EndpointProtection.SafePath(path);
+   if((File.GetAttributes(path)&FileAttributes.Directory)==0)return false;
+   // Inspect and update the very same directory handle. Refuse links and renamed targets.
+   using(var h=CreateFile(path,0x60080,3,IntPtr.Zero,3,0x02200000,IntPtr.Zero)){
+    if(h.IsInvalid)throw new Win32Exception(Marshal.GetLastWin32Error());
+    VerifyScanPath(h,path);StampFileInfo info;
+    if(!GetFileInformationByHandle(h,out info)||(info.Attributes&0x410)!=0x10)throw new IOException("Expected an ordinary IIS directory.");
+    IntPtr acl,descriptor;uint error=GetSecurityInfo(h,1,4,IntPtr.Zero,IntPtr.Zero,out acl,IntPtr.Zero,out descriptor);
+    if(error!=0)throw new Win32Exception((int)error);
+    var security=new DirectorySecurity();
+    try{
+     if(acl==IntPtr.Zero)return false;
+     var bytes=new byte[GetSecurityDescriptorLength(descriptor)];Marshal.Copy(descriptor,bytes,0,bytes.Length);
+     security.SetSecurityDescriptorBinaryForm(bytes,AccessControlSections.Access);
+    }finally{LocalFree(descriptor);}
+    const InheritanceFlags inherit=InheritanceFlags.ContainerInherit|InheritanceFlags.ObjectInherit;
+    foreach(FileSystemAccessRule rule in security.GetAccessRules(true,true,typeof(SecurityIdentifier))){
+     if(rule.IdentityReference.Equals(sid)&&rule.AccessControlType==AccessControlType.Allow&&rule.InheritanceFlags==inherit&&rule.PropagationFlags==PropagationFlags.None&&(rule.FileSystemRights&FileSystemRights.Read)==FileSystemRights.Read)return false;
+    }
+    security.AddAccessRule(new FileSystemAccessRule(sid,FileSystemRights.Read,inherit,PropagationFlags.None,AccessControlType.Allow));
+    var updated=new RawSecurityDescriptor(security.GetSecurityDescriptorBinaryForm(),0).DiscretionaryAcl;
+    var buffer=new byte[updated.BinaryLength];updated.GetBinaryForm(buffer,0);
+    error=SetSecurityInfo(h,1,4,IntPtr.Zero,IntPtr.Zero,buffer,IntPtr.Zero);
+    if(error!=0)throw new Win32Exception((int)error);
+    return true;
+   }
+  }
+  void IntegrityAccessLoop(){
+   do{
+    try{
+     var settings=Config.Load().Integrity;
+     if(settings.Enabled){
+      var sid=Program.ServiceSid();
+      foreach(string path in settings.Paths){
+       if(stopping.WaitOne(0))return;
+       if(!IsIntegrityIisPath(path)||settings.ExcludedPaths.Any(ex=>FileIntegrity.Under(path,ex)))continue;
+       try{if(GrantIntegrityRead(path,sid))AppJournal.Event(LogLevel.Info,"Integrity","iis-access","Granted monitoring read access to "+path);}
+       catch(Exception ex){AppJournal.Fault("Integrity","iis-access",new IOException(path+": "+ex.Message,ex));}
+      }
+     }
+    }catch(FileNotFoundException){}catch(DirectoryNotFoundException){}catch(Exception ex){AppJournal.Fault("Integrity","iis-access-settings",ex);}
+   }while(!stopping.WaitOne(30000));
+  }
   void Run(){
    while(!stopping.WaitOne(0))try{
     var acl=new PipeSecurity();acl.SetAccessRuleProtection(true,false);

@@ -1,3 +1,7 @@
 # Optional offline ClamAV package
 
 Place a matching official x64 MSI and detached OpenPGP signature here as `clamav-latest.msi` and `clamav-latest.msi.sig` before building or alongside the built Setup executable under `deploy`. Both files are required together. Setup authenticates staged bytes against the pinned Cisco Talos release key using an independently installed trusted GnuPG. Legacy SHA-1 signatures require an additional independent SHA-256 match. If both files are absent, V69 automatic Setup can acquire the official stable package pair online, subject to the same signature requirements and official asset digest verification. No vendor binaries are distributed in this source archive.
+
+## FFmpeg for Remote Desktop
+
+Keep the original [FFmpeg 9.1 Windows essentials archive](https://github.com/GyanD/codexffmpeg/releases/tag/9.1) named **ffmpeg-9.1-essentials_build.zip** in the **deploy** folder next to LinkScopeSetup.exe. Setup verifies the publisher's SHA-256 digest and installs ffmpeg.exe into the LinkScope Desktop Sharing folder when neither that folder nor System32 already contains FFmpeg. This works offline. Setup logs report whether the package was installed, found, or skipped. The archive retains the publisher's license and documentation. Corresponding source and build instructions are available from the [Windows build publisher](https://github.com/GyanD/codexffmpeg#readme).

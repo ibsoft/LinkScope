@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.IO.Compression;
 using System.Diagnostics;
 using System.ServiceProcess;
 using System.Security.AccessControl;
@@ -186,11 +187,11 @@ internal static partial class Setup {
             RemotePlain(target);tmp=Path.Combine(folder,"LinkScope Sharing-"+Guid.NewGuid().ToString("N")+".lnk");
             link=ShortcutMember(shell,"CreateShortcut",System.Reflection.BindingFlags.InvokeMethod,tmp);
             var set=System.Reflection.BindingFlags.SetProperty;
-            ShortcutMember(link,"TargetPath",set,target);ShortcutMember(link,"Arguments",set,"--share-desktop");ShortcutMember(link,"WorkingDirectory",set,Path.GetDirectoryName(target));ShortcutMember(link,"Description",set,SharingShortcutDescription);ShortcutMember(link,"IconLocation",set,target+",0");
+            ShortcutMember(link,"TargetPath",set,target);ShortcutMember(link,"Arguments",set,"--start-desktop");ShortcutMember(link,"WorkingDirectory",set,Path.GetDirectoryName(target));ShortcutMember(link,"Description",set,SharingShortcutDescription);ShortcutMember(link,"IconLocation",set,target+",0");
             ShortcutMember(link,"Save",System.Reflection.BindingFlags.InvokeMethod);ReleaseShortcutObject(link);link=null;
             if(!IsManagedSharingShortcut(shell,tmp))throw new IOException("Start menu shortcut verification failed.");
             if(File.Exists(path))File.Replace(tmp,path,null);else File.Move(tmp,path);
-            log.WriteLine("Start menu: LinkScope Desktop Sharing (attended, no command prompt required).");
+            log.WriteLine("Start menu: LinkScope Desktop Sharing (start or diagnose the approved Session Agent).");
         }catch(Exception ex){log.WriteLine("Desktop sharing shortcut warning: "+ex.Message);}
         finally{ReleaseShortcutObject(link);ReleaseShortcutObject(shell);if(tmp!=null&&File.Exists(tmp))try{File.Delete(tmp);}catch{}}
     }
@@ -240,7 +241,7 @@ internal static partial class Setup {
         if(!owner.Equals(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid,null))&&!owner.Equals(new SecurityIdentifier(WellKnownSidType.LocalSystemSid,null)))throw new IOException("Unexpected desktop agent directory owner.");
         if(File.Exists(ManagedMarker))RemotePlain(ManagedMarker);
         string account;SecurityIdentifier sid;using(var identity=WindowsIdentity.GetCurrent()){account=identity.Name;sid=identity.User;}
-        var choice=System.Windows.Forms.MessageBox.Show("Allow unattended access to the unlocked physical console for this Windows account?\r\n\r\n"+account+"\r\n\r\nYes: authorize view-only access and start the visible agent at its next Windows sign-in. Only licensed HTTPS administrators with MFA may connect.\r\nNo: revoke existing approval and remove automatic startup.\r\nCancel: leave policy unchanged.\r\n\r\nNo pre-login, locked desktop or automatic Windows logon. Full control requires a second explicit approval.","LinkScope Setup | Unattended desktop",System.Windows.Forms.MessageBoxButtons.YesNoCancel,System.Windows.Forms.MessageBoxIcon.Warning,System.Windows.Forms.MessageBoxDefaultButton.Button3);
+        var choice=System.Windows.Forms.MessageBox.Show("Allow unattended access to the unlocked physical console for this Windows account?\r\n\r\n"+account+"\r\n\r\nYes: authorize view-only access and enable the visible agent at Windows sign-in. Only licensed HTTPS administrators with MFA may connect.\r\nNo: revoke existing approval and remove automatic startup.\r\nCancel: leave policy unchanged.\r\n\r\nNo pre-login, locked desktop or automatic Windows logon. Full control requires a second explicit approval.","LinkScope Setup | Unattended desktop",System.Windows.Forms.MessageBoxButtons.YesNoCancel,System.Windows.Forms.MessageBoxIcon.Warning,System.Windows.Forms.MessageBoxDefaultButton.Button3);
         if(choice==System.Windows.Forms.DialogResult.Cancel)return 1602;
         if(choice==System.Windows.Forms.DialogResult.No){RevokeManagedDesktop(log);return 0;}
         if(sid==null||!sid.IsAccountSid())throw new IOException("Only an explicit Windows account SID can be approved.");
@@ -263,10 +264,57 @@ internal static partial class Setup {
                 }finally{if(File.Exists(controlTemp))File.Delete(controlTemp);}
             }else if(File.Exists(ManagedControlMarker)){File.Delete(ManagedControlMarker);}
             log.WriteLine("Approved unattended desktop viewing for explicit Windows account SID "+sid.Value+". Full control effective="+(controlChoice==System.Windows.Forms.DialogResult.Yes).ToString()+". Pre-login access remains unsupported.");
-            System.Windows.Forms.MessageBox.Show("Unattended desktop viewing was approved for "+account+". The visible agent starts at the next Windows sign-in. Existing sessions are not automatically restarted.","LinkScope Setup",System.Windows.Forms.MessageBoxButtons.OK,System.Windows.Forms.MessageBoxIcon.Information);
+            System.Windows.Forms.MessageBox.Show("Unattended desktop viewing was approved for "+account+". The visible agent can start in this signed-in account. Open LinkScope Desktop Sharing from Start to check or start it manually.","LinkScope Setup",System.Windows.Forms.MessageBoxButtons.OK,System.Windows.Forms.MessageBoxIcon.Information);
             return 0;
         }finally{if(File.Exists(temp))File.Delete(temp);}
     }
+    const string FfmpegArchive = "ffmpeg-9.1-essentials_build.zip";
+    const string FfmpegArchiveSha256 = "B9BBBB3ACECE000CBEEC994F856649354E52C773807841E78908374B24D658FD";
+
+    static void ExtractDesktopFfmpeg(string archivePath, string destination) {
+        RemotePlain(archivePath);
+        using(var input=new FileStream(archivePath,FileMode.Open,FileAccess.Read,FileShare.Read))
+        using(var sha=SHA256.Create()){
+            string hash=BitConverter.ToString(sha.ComputeHash(input)).Replace("-","");
+            if(!String.Equals(hash,FfmpegArchiveSha256,StringComparison.Ordinal))
+                throw new IOException("FFmpeg package SHA-256 does not match the expected release.");
+            input.Position=0;
+            using(var zip=new ZipArchive(input,ZipArchiveMode.Read)){
+                var binary=zip.GetEntry("ffmpeg-9.1-essentials_build/bin/ffmpeg.exe");
+                if(binary==null||binary.Length<=0||binary.Length>200L*1024*1024)
+                    throw new IOException("FFmpeg executable is missing from the release archive.");
+                using(var source=binary.Open())
+                using(var output=new FileStream(destination,FileMode.CreateNew,FileAccess.Write,FileShare.None))
+                    source.CopyTo(output);
+            }
+        }
+    }
+
+    static void InstallDesktopFfmpeg(string directory,FileSecurity fileAcl,TextWriter log) {
+        string target=Path.Combine(directory,"ffmpeg.exe");
+        string temporary=Path.Combine(directory,"ffmpeg-"+Guid.NewGuid().ToString("N")+".tmp");
+        try{
+            if(File.Exists(target)||File.Exists(Path.Combine(Environment.SystemDirectory,"ffmpeg.exe"))){
+                log.WriteLine("Using existing FFmpeg for desktop video.");
+                return;
+            }
+            string archive=Path.Combine(Path.GetDirectoryName(Self),"deploy",FfmpegArchive);
+            if(!File.Exists(archive)){
+                log.WriteLine("Desktop video uses JPEG until the FFmpeg package is available. Expected deploy\\"+FfmpegArchive);
+                return;
+            }
+            ExtractDesktopFfmpeg(archive,temporary);
+            File.SetAccessControl(temporary,fileAcl);
+            File.Move(temporary,target);
+            log.WriteLine("Installed verified FFmpeg 9.1 for H.264 and VP8 desktop video.");
+        }catch(IOException ex){log.WriteLine("FFmpeg installation skipped: "+ex.Message);}
+        catch(UnauthorizedAccessException ex){log.WriteLine("FFmpeg installation skipped: "+ex.Message);}
+        finally{
+            try{if(File.Exists(temporary))File.Delete(temporary);}
+            catch(IOException){}catch(UnauthorizedAccessException){}
+        }
+    }
+
     // Install the separate GUI-subsystem agent without exposing the restricted service directory.
     static void ProvisionDesktopAgent(string payload,TextWriter log) {
         string dir=Path.Combine(ProgramFiles,"LinkScope Desktop Sharing"), target=Path.Combine(dir,"LinkScope.SessionAgent.exe");
@@ -287,8 +335,9 @@ internal static partial class Setup {
             using(var sha=SHA256.Create())using(var a=File.OpenRead(payload))using(var b=File.OpenRead(temporary))if(!sha.ComputeHash(a).SequenceEqual(sha.ComputeHash(b)))throw new IOException("Desktop agent payload hash mismatch.");
             if(File.Exists(target))File.Replace(temporary,target,null);else File.Move(temporary,target);
             File.SetAccessControl(target,fileAcl);
+            InstallDesktopFfmpeg(dir,fileAcl,log);
+            DesktopSharingShortcut(target,log,false);
             log.WriteLine("Desktop agent installed. Managed startup requires separate local administrator approval; existing policy is retained.");
-            DesktopSharingShortcut(null,log,true);
         }finally{if(File.Exists(temporary))File.Delete(temporary);}
     }
     static void InstallRemote(string stage,TextWriter log,bool installDesktop) {

@@ -242,11 +242,14 @@ namespace LinkScope {
         static void DeployLabScript() {
             string lab=Path.Combine(InstallDir,"lab");
             SecureDir(lab,false,true);
-            string target=Path.Combine(lab,"Test-LinkScopeContainmentLab.ps1");
+            DeployScript(lab,"Test-LinkScopeContainmentLab.ps1");
+        }
+        static void DeployScript(string directory,string name) {
+            string target=Path.Combine(directory,name);
             if(File.Exists(target) && (File.GetAttributes(target)&FileAttributes.ReparsePoint)!=0)
-                throw new IOException("Unexpected lab script link: "+target);
-            string stage=Path.Combine(lab,Guid.NewGuid().ToString("N")+".tmp");
-            byte[] expected=Resource("Test-LinkScopeContainmentLab.ps1");
+                throw new IOException("Unexpected script link: "+target);
+            string stage=Path.Combine(directory,Guid.NewGuid().ToString("N")+".tmp");
+            byte[] expected=Resource(name);
             try {
                 using(var output=new FileStream(stage,FileMode.CreateNew,FileAccess.Write,FileShare.None)) {
                     output.Write(expected,0,expected.Length);output.Flush(true);
@@ -258,8 +261,8 @@ namespace LinkScope {
                 acl.AddAccessRule(new FileSystemAccessRule(Sid(WellKnownSidType.LocalSystemSid),FileSystemRights.FullControl,AccessControlType.Allow));
                 acl.AddAccessRule(new FileSystemAccessRule(ServiceSid(),FileSystemRights.ReadAndExecute,AccessControlType.Allow));
                 File.SetAccessControl(target,acl);
-                if(!File.ReadAllBytes(target).SequenceEqual(expected))throw new IOException("Installed lab script verification failed.");
-                Console.WriteLine("Setup: verified lab script: "+target);
+                if(!File.ReadAllBytes(target).SequenceEqual(expected))throw new IOException("Installed script verification failed: "+target+"");
+                Console.WriteLine("Setup: verified script: "+target);
             } finally { if(File.Exists(stage))File.Delete(stage); }
         }
         static void StartAndWait() {
@@ -370,6 +373,7 @@ namespace LinkScope {
                 Console.WriteLine("Setup: deploy service executable");
                 DeployExecutable();
                 DeployLabScript();
+                    DeployScript(InstallDir,"Grant-LinkScopeScanAccess.ps1");
                 if(old==null) Sc("create",Name,"binPath=",command,"start=","auto","obj=","NT AUTHORITY\\LocalService","DisplayName=","LinkScope Network Monitor");
                 else if(!Same(old,command)) {
                     Sc("config",Name,"binPath=",command);

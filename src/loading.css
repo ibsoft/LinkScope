@@ -33,3 +33,5 @@
 @media (prefers-reduced-motion: reduce) {
     .ls-spinner { animation: none; }
 }
+
+button[data-action-icon]{box-sizing:border-box;min-inline-size:32px;min-block-size:32px;vertical-align:middle}button[data-action-icon] svg{display:inline-block;vertical-align:middle;pointer-events:none}
